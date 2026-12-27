@@ -234,6 +234,7 @@ install playback tools when you need movie, anime, or music playback.
 | `--workers N` | `play`, `search`, `probe`, `anime`, `manga`, `book` | Parallel workers |
 | `--timeout 5s` | `play`, `search`, `probe`, `anime`, `manga`, `book` | Per-site timeout |
 | `--pick` | `play` | Show a list and choose a result |
+| `--subtitle PATH` | `play`, `library play`, `stream` | Load a local subtitle file in `mpv` |
 | `--section <text>` | `search`, `sources`, `probe` | Filter by catalogue section |
 | `--starred` | `sources` | Show hand-picked sources only |
 | `--refresh` | `search`, `probe`, `anime`, `manga`, `book` | Re-probe sites or ignore cached results |
@@ -253,7 +254,11 @@ stream can be extracted. The catalogue flags (`--max`, `--workers`, `--timeout`,
 ```sh
 kamui play "Dune"
 kamui play --pick "toy story"
+kamui play --subtitle "Dune.srt" "Dune"
 ```
+
+Pass `--subtitle PATH` to load a local `.srt`, `.vtt`, `.ass`, or other
+subtitle file in `mpv`.
 
 ### Anime
 
@@ -414,7 +419,8 @@ an HTTP or SOCKS proxy URL; it is passed to both yt-dlp and `mpv`.
 `kamui stream <url>` accepts direct MP4, WebM, Matroska, HLS (`.m3u8`), and DASH
 (`.mpd`) URLs, plus supported pages from YouTube, Vimeo, Twitch, and Dailymotion.
 Extraction runs locally through `yt-dlp`; `mpv` receives the resolved media URL.
-No external decoding API is used.
+No external decoding API is used. Use `--subtitle PATH` to load a local subtitle
+file with the stream.
 
 Access controls and DRM are not bypassed. A site can still reject playback
 because of login, region, age, or URL expiry requirements. Use the stream

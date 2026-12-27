@@ -64,14 +64,61 @@ func Extract(ctx context.Context, pageURL string, timeout time.Duration) (string
 	return url, nil
 }
 
+// subtitleExts are the local subtitle file types mpv can load for playback.
+var subtitleExts = map[string]bool{
+	".srt": true,
+	".vtt": true,
+	".ass": true,
+	".ssa": true,
+	".sub": true,
+	".idx": true,
+	".sup": true,
+	".smi": true,
+}
+
+// ResolveSubtitle validates an optional local subtitle path and returns its
+// absolute path. An empty path means no subtitle file was requested.
+func ResolveSubtitle(path string) (string, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "", nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("subtitle file: %w", err)
+	}
+	if info.IsDir() {
+		return "", fmt.Errorf("subtitle path is a directory: %s", path)
+	}
+	ext := strings.ToLower(filepath.Ext(path))
+	if !subtitleExts[ext] {
+		return "", fmt.Errorf("unsupported subtitle file %q; use .srt, .vtt, .ass, .ssa, .sub, .idx, .sup, or .smi", ext)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("subtitle path: %w", err)
+	}
+	return abs, nil
+}
+
+// playbackArgs returns the shared mpv options for playing one media file.
+func playbackArgs(title, subtitle string) []string {
+	args := []string{"--force-media-title=" + title}
+	if subtitle != "" {
+		args = append(args, "--sub-file="+subtitle)
+	}
+	return args
+}
+
 // Play runs mpv on a direct stream URL. It blocks until playback ends.
-func Play(ctx context.Context, streamURL, title string) error {
+func Play(ctx context.Context, streamURL, title, subtitle string) error {
 	mpvPath, err := LookPathTool("mpv")
 	if err != nil {
 		return fmt.Errorf("mpv not found; install it with: sudo apt install mpv")
 	}
 
-	cmd := exec.CommandContext(ctx, mpvPath, "--force-media-title="+title, streamURL)
+	args := append(playbackArgs(title, subtitle), streamURL)
+	cmd := exec.CommandContext(ctx, mpvPath, args...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -81,7 +128,7 @@ func Play(ctx context.Context, streamURL, title string) error {
 // PlayPage asks mpv's yt-dlp hook to resolve a supported site page. Leaving
 // format selection to the hook lets mpv consume separate audio/video formats
 // and avoids requiring a pre-merged format to exist.
-func PlayPage(ctx context.Context, pageURL, title, ytDLPPath string) error {
+func PlayPage(ctx context.Context, pageURL, title, ytDLPPath, subtitle string) error {
 	mpvPath, err := LookPathTool("mpv")
 	if err != nil {
 		return fmt.Errorf("mpv not found; install it and ensure it is on PATH (run 'kamui doctor')")
@@ -90,12 +137,13 @@ func PlayPage(ctx context.Context, pageURL, title, ytDLPPath string) error {
 		return fmt.Errorf("yt-dlp not found; install it and ensure it is on PATH (run 'kamui doctor')")
 	}
 
-	cmd := exec.CommandContext(ctx, mpvPath,
+	args := []string{
 		"--ytdl=yes",
-		"--script-opts=ytdl_hook-ytdl_path="+ytDLPPath,
-		"--force-media-title="+title,
-		pageURL,
-	)
+		"--script-opts=ytdl_hook-ytdl_path=" + ytDLPPath,
+	}
+	args = append(args, playbackArgs(title, subtitle)...)
+	args = append(args, pageURL)
+	cmd := exec.CommandContext(ctx, mpvPath, args...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

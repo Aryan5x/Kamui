@@ -13,6 +13,8 @@ import (
 
 var libraryCmd = &cobra.Command{Use: "library", Short: "Manage your watchlist and search history"}
 
+var libraryPlaySubtitle string
+
 func matchWatchlist(entries []library.Entry, query string) []library.Entry {
 	var matches []library.Entry
 	query = strings.TrimSpace(query)
@@ -87,9 +89,9 @@ func init() {
 			choice, err := strconv.Atoi(strings.TrimSpace(line))
 			if err != nil || choice < 1 || choice > len(entries) {
 				fmt.Fprintln(os.Stderr, "Invalid choice, showing first result.")
-				return playQuery(entries[0].Title)
+				return playQuery(entries[0].Title, libraryPlaySubtitle)
 			}
-			return playQuery(entries[choice-1].Title)
+			return playQuery(entries[choice-1].Title, libraryPlaySubtitle)
 		}
 
 		matches := matchWatchlist(entries, query)
@@ -97,7 +99,7 @@ func init() {
 		if len(matches) == 0 {
 			return fmt.Errorf("%q: no such title in watchlist", query)
 		} else if len(matches) == 1 {
-			return playQuery(matches[0].Title)
+			return playQuery(matches[0].Title, libraryPlaySubtitle)
 		} else {
 			fmt.Printf("%q matches multiple watchlist entries:\n", query)
 			for i, m := range matches {
@@ -106,5 +108,6 @@ func init() {
 			return fmt.Errorf("%q is ambiguous; be more specific", query)
 		}
 	}}
+	play.Flags().StringVar(&libraryPlaySubtitle, "subtitle", "", "local subtitle file to load in mpv")
 	libraryCmd.AddCommand(add, remove, play)
 }

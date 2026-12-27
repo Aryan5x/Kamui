@@ -43,7 +43,7 @@ Subcommands:
 		if len(args) == 0 {
 			return cmd.Help()
 		}
-		return playQuery(strings.Join(args, " "))
+		return playQuery(strings.Join(args, " "), "")
 	},
 }
 

@@ -21,6 +21,8 @@ import (
 )
 
 // playCmd is the "play" subcommand.
+var playSubtitle string
+
 var playCmd = &cobra.Command{
 	Use:   "play [title]",
 	Short: "Search and play a title in mpv",
@@ -33,9 +35,10 @@ live sources and trying yt-dlp extraction, then prints browser links.
 Examples:
   kamui play "toy story 4"
   kamui play --pick "toy story 4"   # show list and choose
+  kamui play --subtitle "Dune.srt" "Dune"
   kamui --max 10 play "dune part two"`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return playQuery(strings.Join(args, " "))
+		return playQuery(strings.Join(args, " "), playSubtitle)
 	},
 }
 
@@ -46,13 +49,18 @@ func init() {
 	playCmd.Flags().DurationVar(&playTimeout, "timeout", playTimeout, "per-site timeout")
 	playCmd.Flags().BoolVar(&playPick, "pick", playPick, "show a list and ask which one to play")
 	playCmd.Flags().BoolVar(&playDebug, "debug", playDebug, "show what each site did")
+	playCmd.Flags().StringVar(&playSubtitle, "subtitle", "", "local subtitle file to load in mpv")
 }
 
-// playQuery is shared by "kamui play ..." and the default "kamui <title>".
-func playQuery(title string) error {
+// playQuery is shared by "kamui play ..." and "kamui library play".
+func playQuery(title, subtitle string) error {
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return fmt.Errorf("usage: kamui [title]")
+	}
+	subtitle, err := player.ResolveSubtitle(subtitle)
+	if err != nil {
+		return err
 	}
 	recordHistory(title)
 
@@ -101,7 +109,7 @@ func playQuery(title string) error {
 			playTitle = fmt.Sprintf("%s (%d)", movie.Title, movie.Year)
 		}
 		fmt.Fprintf(os.Stderr, "playing: %s\n", playTitle)
-		if err := player.Play(context.Background(), playback.URL, playTitle); err != nil {
+		if err := player.Play(context.Background(), playback.URL, playTitle, subtitle); err != nil {
 			fmt.Fprintf(os.Stderr, "playback failed: %v\n", err)
 		} else {
 			return nil
@@ -175,7 +183,7 @@ func playQuery(title string) error {
 		}
 
 		fmt.Fprintf(os.Stderr, "playing: %s\n", r.Title)
-		if err := player.Play(context.Background(), streamURL, r.Title); err != nil {
+		if err := player.Play(context.Background(), streamURL, r.Title, subtitle); err != nil {
 			fmt.Fprintf(os.Stderr, "  playback failed: %v\n", err)
 			fmt.Fprintf(os.Stderr, "Browser link: %s\n", r.URL)
 			continue

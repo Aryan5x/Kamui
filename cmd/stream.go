@@ -11,6 +11,8 @@ import (
 	"github.com/sakshamcozykun/kamui/internal/stream"
 )
 
+var streamSubtitle string
+
 var streamCmd = &cobra.Command{
 	Use:   "stream <url>",
 	Short: "Resolve a supported video URL and play it in mpv",
@@ -25,10 +27,15 @@ Examples:
   kamui stream https://vimeo.com/123456789
   kamui stream https://www.twitch.tv/example
   kamui stream https://www.dailymotion.com/video/x8abc
-  kamui stream https://cdn.example.org/video.mp4`,
+  kamui stream https://cdn.example.org/video.mp4
+  kamui stream --subtitle movie.srt https://cdn.example.org/video.mp4`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		input := strings.TrimSpace(args[0])
+		subtitle, err := player.ResolveSubtitle(streamSubtitle)
+		if err != nil {
+			return err
+		}
 		fmt.Fprintln(os.Stderr, "Resolving stream...")
 		ytDLPPath, _ := player.LookPathTool("yt-dlp")
 		registry := stream.NewRegistry(ytDLPPath)
@@ -39,9 +46,9 @@ Examples:
 		fmt.Fprintf(os.Stderr, "Using %s resolver; starting mpv...\n", provider)
 		var playErr error
 		if provider == "direct media" {
-			playErr = player.Play(cmd.Context(), resolved, "Kamui stream")
+			playErr = player.Play(cmd.Context(), resolved, "Kamui stream", subtitle)
 		} else {
-			playErr = player.PlayPage(cmd.Context(), resolved, "Kamui stream", ytDLPPath)
+			playErr = player.PlayPage(cmd.Context(), resolved, "Kamui stream", ytDLPPath, subtitle)
 		}
 		if playErr != nil {
 			return fmt.Errorf("mpv playback failed: %w", playErr)
@@ -50,4 +57,7 @@ Examples:
 	},
 }
 
-func init() { rootCmd.AddCommand(streamCmd) }
+func init() {
+	rootCmd.AddCommand(streamCmd)
+	streamCmd.Flags().StringVar(&streamSubtitle, "subtitle", "", "local subtitle file to load in mpv")
+}
