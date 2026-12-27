@@ -132,7 +132,14 @@ func (v *vizRenderer) Render(snap player.AudioSnapshot, width int) {
 	v.requestCover(coverForPosition(v.coverURLs, max(state.PlaylistPos, 0)))
 	v.applyReadyCover()
 
-	lines := v.rend.RenderLines(state)
+	var lines []string
+	if width > 0 && width < 25 {
+		// Too narrow for the multi-row visualizer minimum (24 cols); draw one
+		// clipped line so rows never wrap or break redraw positioning.
+		lines = []string{visualizer.Truncate(visualizer.FormatPlainStatus(state), max(width-1, 1))}
+	} else {
+		lines = v.rend.RenderLines(state)
+	}
 	var buf strings.Builder
 	// Move back to the top row without emitting a trailing newline on the last
 	// row, so redraws never scroll the buffer or stack frames on Windows.

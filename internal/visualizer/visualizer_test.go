@@ -182,6 +182,14 @@ func TestTruncateWideCharacters(t *testing.T) {
 	if !strings.HasSuffix(got, "…") {
 		t.Fatalf("expected ellipsis suffix, got %q", got)
 	}
+
+	// Verify ⌚ (U+231A, East Asian Wide = 2 cells each) independently of displayWidth.
+	watches := strings.Repeat("⌚", 20) // 40 terminal cells
+	gotWatch := Truncate(watches, 11)
+	// Max 5 watches (10 cells) + 1 ellipsis (1 cell) = 11 cells.
+	if n := strings.Count(gotWatch, "⌚"); n != 5 || gotWatch != "⌚⌚⌚⌚⌚…" {
+		t.Fatalf("Truncate(20 watches, 11) = %q (watches=%d), want 5 watches + ellipsis", gotWatch, n)
+	}
 }
 
 func TestSanitizeTitleAndRendering(t *testing.T) {

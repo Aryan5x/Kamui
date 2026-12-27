@@ -51,7 +51,7 @@ Keys in --visualize mode:
 		radio := false
 		var radioTracks []musicTrack
 		if !isWebURL(query) {
-			tracks, err := searchTracks(query, ytDLPPath)
+			tracks, err := searchTracks(cmd.Context(), query, ytDLPPath)
 			if err != nil {
 				return err
 			}
@@ -63,7 +63,7 @@ Keys in --visualize mode:
 				artist, _ := input.ReadString('\n')
 				artist = strings.TrimSpace(artist)
 				if artist != "" {
-					tracks, err = searchTracks(artist+" "+query, ytDLPPath)
+					tracks, err = searchTracks(cmd.Context(), artist+" "+query, ytDLPPath)
 					if err != nil {
 						return err
 					}
@@ -455,9 +455,12 @@ type musicTrack struct {
 	Channel  string `json:"channel"`
 }
 
-func searchTracks(query, ytDLPPath string) ([]musicTrack, error) {
+func searchTracks(parent context.Context, query, ytDLPPath string) ([]musicTrack, error) {
+	if parent == nil {
+		parent = context.Background()
+	}
 	fmt.Fprintf(os.Stderr, "Searching YouTube for %q...\n", query)
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 35*time.Second)
 	defer cancel()
 	args := append([]string{"--no-warnings"}, ytDLPNetworkArgs()...)
 	args = append(args, "--flat-playlist", "--dump-single-json", "ytsearch5:"+query)
@@ -550,13 +553,16 @@ func getRadioTracks(parent context.Context, ytDLPPath string, seed musicTrack) (
 		return queued, nil
 	}
 
+	if parent.Err() != nil {
+		return nil, parent.Err()
+	}
 	// A generated mix is occasionally unavailable. Use a similar-song search
 	// as a fallback and omit the selected seed so radio continues with others.
 	query := "similar songs to " + seed.Title
 	if seed.Artist != "" {
 		query += " by " + seed.Artist
 	}
-	fallback, searchErr := searchTracks(query, ytDLPPath)
+	fallback, searchErr := searchTracks(parent, query, ytDLPPath)
 	for _, track := range fallback {
 		if track.ID == "" || track.ID == seed.ID {
 			continue
