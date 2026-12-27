@@ -64,7 +64,20 @@
         <p>Checks for <code>mpv</code>, <code>yt-dlp</code>, and <code>ffmpeg</code>, and offers to install anything missing.</p>
 
         <p class="muted">Music playback needs <code>mpv</code> and <code>yt-dlp</code>. <code>ffmpeg</code> is recommended.</p>
-      </section>
+    </section>
+
+    <section aria-labelledby="visualizer-title">
+      <h2 id="visualizer-title">Visualizer mode</h2>
+      <p>Pass <code>--visualize</code> (or <code>--viz</code>) to show an inline audio-reactive terminal visualizer and now-playing bar during music playback. The feature is opt-in; normal playback is unaffected.</p>
+      <h3>Keys in --visualize mode</h3>
+      <table>
+        <tr><td><kbd>space</kbd> / <kbd>p</kbd></td><td>Pause or resume</td></tr>
+        <tr><td><kbd>n</kbd></td><td>Next track (radio queue only)</td></tr>
+        <tr><td><kbd>q</kbd> / <kbd>Ctrl+C</kbd></td><td>Quit</td></tr>
+      </table>
+      <p>Album art (cover) is displayed if available; tracks with per‑track titles show their real title instead of a global "Kamui Radio" label.</p>
+      <p>Non‑TTY stdout, <code>NO_COLOR=1</code>, or unavailable IPC falls back cleanly without ANSI escape sequences.</p>
+    </section>
 
       <section aria-labelledby="screenshots-title">
         <h2 id="screenshots-title">Screenshots</h2>
