@@ -403,43 +403,11 @@ audio keeps going without another prompt.
 
 ```sh
 kamui music "daft punk"
-kamui music --visualize "daft punk"   # inline visualizer and controls (--viz)
 kamui music "https://www.youtube.com/watch?v=..."
 ```
 
-Pass `--visualize` (or `--viz`) for an inline terminal music visualizer with
-audio-reactive spectrum bars, the current track title, elapsed/total time,
-radio queue position, and optional album art via `goimg` (respecting
-`NO_COLOR` and `GOIMG_PROTOCOL`). In visualizer mode:
-
-| Key | Action |
-| --- | --- |
-| `space` / `p` | Pause or resume |
-| `n` | Next track (radio queue) |
-| `q` / `Ctrl+C` | Quit |
-
 Music playback needs `mpv` and `yt-dlp`; `ffmpeg` is recommended and is
 installed by the setup scripts.
-
-## Visualizer mode
-
-Pass `--visualize` (or `--viz`) to show an inline audio-reactive terminal
-visualizer and now-playing bar during music playback. The feature is opt-in;
-normal playback is unaffected.
-
-**Keys in --visualize mode**
-
-| Key | Action |
-| --- | --- |
-| `space` / `p` | Pause or resume |
-| `n` | Next track (radio queue only) |
-| `q` / `Ctrl+C` | Quit |
-
-Album art (cover) is displayed if available; tracks with per‑track titles show
-their real title instead of a global "Kamui Radio" label.
-
-Non‑TTY stdout, `NO_COLOR=1`, or unavailable IPC falls back cleanly without
-ANSI escape sequences.
 
 Music playback first hands yt-dlp's resolved audio URL to `mpv`. Some networks
 reject those signed Google URLs with `403 Forbidden`. When direct playback
