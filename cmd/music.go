@@ -37,7 +37,7 @@ var musicCmd = &cobra.Command{
 		playURL := query
 		title := query
 		radio := false
-		var radioURLs []string
+		var radioTracks []musicTrack
 		if !isWebURL(query) {
 			tracks, err := searchTracks(query, ytDLPPath)
 			if err != nil {
@@ -76,7 +76,7 @@ var musicCmd = &cobra.Command{
 			} else {
 				playURL = "https://www.youtube.com/watch?v=" + url.QueryEscape(track.ID)
 			}
-			title = track.Title
+			title = trackLabel(track)
 			fmt.Fprint(os.Stderr, "Play track [p] or start similar-song radio [r]? ")
 			mode, _ := input.ReadString('\n')
 			radio = strings.EqualFold(strings.TrimSpace(mode), "r")
@@ -84,7 +84,7 @@ var musicCmd = &cobra.Command{
 				if track.ID == "" {
 					return fmt.Errorf("radio needs a YouTube track ID")
 				}
-				radioURLs, err = getRadioURLs(cmd.Context(), ytDLPPath, track)
+				radioTracks, err = getRadioTracks(cmd.Context(), ytDLPPath, track)
 				if err != nil {
 					return err
 				}
@@ -92,17 +92,17 @@ var musicCmd = &cobra.Command{
 		}
 		label := "audio playback"
 		if radio {
-			label = fmt.Sprintf("radio (%d tracks queued)", len(radioURLs))
+			label = fmt.Sprintf("radio (%d tracks queued)", len(radioTracks))
 		}
 		fmt.Fprintf(os.Stderr, "Starting %s...\n", label)
+		console := player.OpenConsole()
 
 		if radio {
 			// Resolve every queued track up front so mpv receives direct
 			// stream URLs with the headers YouTube requires.
-			streams := resolveRadioStreams(cmd.Context(), ytDLPPath, radioURLs)
+			streams := resolveRadioStreams(cmd.Context(), ytDLPPath, radioTracks)
 			mpvArgs := append([]string{
 				"--no-video",
-				"--force-media-title=Kamui Radio",
 				"--script-opts-append=ytdl_hook-exclude=googlevideo",
 			}, mpvNetworkArgs()...)
 			for _, stream := range streams {
@@ -112,19 +112,22 @@ var musicCmd = &cobra.Command{
 				}
 			}
 			for i, stream := range streams {
+				media := radioTracks[i].URL
 				if stream != nil && stream.URL != "" {
-					mpvArgs = append(mpvArgs, stream.URL)
-				} else {
-					mpvArgs = append(mpvArgs, radioURLs[i])
+					media = stream.URL
 				}
+				mpvArgs = append(mpvArgs, player.TitledMedia(trackLabel(radioTracks[i]), media)...)
 			}
-			mpv := exec.CommandContext(cmd.Context(), mpvPath, mpvArgs...)
-			mpv.Stdin, mpv.Stdout, mpv.Stderr = os.Stdin, os.Stdout, os.Stderr
-			if err := mpv.Run(); err != nil {
+			_, err := player.PlayAudio(cmd.Context(), player.AudioOptions{
+				MpvPath: mpvPath,
+				Args:    mpvArgs,
+				Console: console,
+			})
+			if err != nil {
 				fmt.Fprintln(os.Stderr, "Direct radio streams were rejected; retrying with the alternate YouTube client...")
-				if err := playRadioPiped(cmd.Context(), mpvPath, ytDLPPath, radioURLs, androidClientArgs()...); err != nil {
+				if err := playRadioPiped(cmd.Context(), mpvPath, ytDLPPath, radioTracks, console, androidClientArgs()...); err != nil {
 					fmt.Fprintln(os.Stderr, "Alternate client failed; retrying through yt-dlp...")
-					return playRadioPiped(cmd.Context(), mpvPath, ytDLPPath, radioURLs)
+					return playRadioPiped(cmd.Context(), mpvPath, ytDLPPath, radioTracks, console)
 				}
 				return nil
 			}
@@ -137,14 +140,19 @@ var musicCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if err := playDirectAudio(cmd.Context(), mpvPath, title, stream); err != nil {
+		if title == playURL && stream.Title != "" {
+			title = stream.Title // a pasted link has no search result to name it
+		}
+		if err := playDirectAudio(cmd.Context(), mpvPath, title, stream, console); err != nil {
 			// Some networks reject the URLs from YouTube's default player
 			// client but accept the ones from its Android client. Let yt-dlp
 			// download through that client and pipe the audio into mpv.
 			fmt.Fprintln(os.Stderr, "Direct stream was rejected; retrying with the alternate YouTube client...")
-			if err := playPipedAudio(cmd.Context(), mpvPath, ytDLPPath, playURL, title, androidClientArgs()...); err != nil {
+			opt := player.AudioOptions{MpvPath: mpvPath, Console: console}
+			if _, err := playPipedAudio(cmd.Context(), ytDLPPath, playURL, title, opt, androidClientArgs()...); err != nil {
 				fmt.Fprintln(os.Stderr, "Alternate client failed; retrying through yt-dlp...")
-				return playPipedAudio(cmd.Context(), mpvPath, ytDLPPath, playURL, title)
+				_, err = playPipedAudio(cmd.Context(), ytDLPPath, playURL, title, opt)
+				return err
 			}
 			return nil
 		}
@@ -156,7 +164,7 @@ var musicCmd = &cobra.Command{
 // preferred path because mpv can seek in the stream, but a signed Google URL
 // is bound to the IP yt-dlp used. On dual-stack networks mpv may connect over
 // the other address family, and Google replies 403.
-func playDirectAudio(ctx context.Context, mpvPath, title string, stream *audioStream) error {
+func playDirectAudio(ctx context.Context, mpvPath, title string, stream *audioStream, console *player.Console) error {
 	mpvArgs := append([]string{
 		"--no-video",
 		"--force-media-title=" + title,
@@ -167,59 +175,99 @@ func playDirectAudio(ctx context.Context, mpvPath, title string, stream *audioSt
 		mpvArgs = append(mpvArgs, "--http-header-fields="+stream.HeaderFields)
 	}
 	mpvArgs = append(mpvArgs, stream.URL)
-	mpv := exec.CommandContext(ctx, mpvPath, mpvArgs...)
-	mpv.Stdin, mpv.Stdout, mpv.Stderr = os.Stdin, os.Stdout, os.Stderr
-	return mpv.Run()
+	_, err := player.PlayAudio(ctx, player.AudioOptions{MpvPath: mpvPath, Args: mpvArgs, Console: console})
+	return err
 }
 
 // playPipedAudio lets yt-dlp download the audio itself and pipe it into mpv.
 // yt-dlp then uses the same network path it used to sign the media URL, so an
 // IPv4/IPv6 mismatch cannot invalidate the request. Seeking is unavailable on
 // this path, but playback works on networks where ffmpeg cannot fetch the URL.
-func playPipedAudio(ctx context.Context, mpvPath, ytDLPPath, pageURL, title string, ytDLPExtra ...string) error {
+// opt carries the player, console and queue position.
+func playPipedAudio(ctx context.Context, ytDLPPath, pageURL, title string, opt player.AudioOptions, ytDLPExtra ...string) (player.Outcome, error) {
+	ctx, stopDownload := context.WithCancel(ctx)
+	defer stopDownload()
 	args := append([]string{
 		"--no-update", "--no-warnings", "--no-playlist",
 	}, ytDLPNetworkArgs()...)
 	args = append(args, ytDLPExtra...)
 	args = append(args, "-f", "bestaudio/best", "-o", "-", "--", pageURL)
 	ydl := exec.CommandContext(ctx, ytDLPPath, args...)
-	stdout, err := ydl.StdoutPipe()
+	audio, download, err := os.Pipe()
 	if err != nil {
-		return fmt.Errorf("open yt-dlp output: %w", err)
+		return player.AudioEnded, fmt.Errorf("open yt-dlp output: %w", err)
 	}
 	var ydlErr bytes.Buffer
-	ydl.Stderr = &ydlErr
+	ydl.Stdout, ydl.Stderr = download, &ydlErr
+	err = ydl.Start()
+	_ = download.Close()
+	if err != nil {
+		_ = audio.Close()
+		return player.AudioEnded, fmt.Errorf("start yt-dlp: %w", err)
+	}
 
-	mpvArgs := append([]string{
+	opt.Args = append([]string{
 		"--no-video",
 		"--force-media-title=" + title,
 	}, mpvNetworkArgs()...)
-	mpvArgs = append(mpvArgs, "-")
-	mpv := exec.CommandContext(ctx, mpvPath, mpvArgs...)
-	mpv.Stdin = stdout
-	mpv.Stdout, mpv.Stderr = os.Stdout, os.Stderr
-	if err := mpv.Start(); err != nil {
-		return fmt.Errorf("start mpv: %w", err)
+	opt.Args = append(opt.Args, "-")
+	opt.Stdin = audio
+	outcome, playErr := player.PlayAudio(ctx, opt)
+	_ = audio.Close()
+	if outcome != player.AudioEnded {
+		// Skipped or stopped by the listener: the rest of the download is not
+		// needed, and cutting it short is not an error.
+		stopDownload()
+		_ = ydl.Wait()
+		return outcome, nil
 	}
-	downloadErr := ydl.Run()
-	playErr := mpv.Wait()
-	if downloadErr != nil {
+	if err := ydl.Wait(); err != nil {
 		detail := strings.TrimSpace(ydlErr.String())
 		if detail != "" {
-			return fmt.Errorf("yt-dlp audio stream failed: %s", detail)
+			return outcome, fmt.Errorf("yt-dlp audio stream failed: %s", detail)
 		}
-		return fmt.Errorf("yt-dlp audio stream failed: %w", downloadErr)
+		return outcome, fmt.Errorf("yt-dlp audio stream failed: %w", err)
 	}
-	return playErr
+	return outcome, playErr
 }
 
-func playRadioPiped(ctx context.Context, mpvPath, ytDLPPath string, urls []string, ytDLPExtra ...string) error {
-	for _, pageURL := range urls {
-		if err := playPipedAudio(ctx, mpvPath, ytDLPPath, pageURL, "Kamui Radio", ytDLPExtra...); err != nil {
+func playRadioPiped(ctx context.Context, mpvPath, ytDLPPath string, tracks []musicTrack, console *player.Console, ytDLPExtra ...string) error {
+	for i, track := range tracks {
+		outcome, err := playPipedAudio(ctx, ytDLPPath, track.URL, trackLabel(track), player.AudioOptions{
+			MpvPath: mpvPath,
+			Console: console,
+			Track:   i + 1,
+			Tracks:  len(tracks),
+		}, ytDLPExtra...)
+		if err != nil {
 			return err
+		}
+		if outcome == player.AudioQuit {
+			return nil
 		}
 	}
 	return nil
+}
+
+// trackLabel names a track in the player: "Artist - Title", or only the title
+// when it already names the artist. Many uploads are titled "Artist - Title"
+// while the uploader is somebody else.
+func trackLabel(t musicTrack) string {
+	title := strings.TrimSpace(t.Title)
+	artist := strings.TrimSpace(t.Artist)
+	for _, fallback := range []string{t.Uploader, t.Channel} {
+		if artist == "" {
+			artist = strings.TrimSpace(fallback)
+		}
+	}
+	artist = strings.TrimSuffix(artist, " - Topic")
+	switch {
+	case title == "":
+		return "Kamui Radio"
+	case artist == "" || strings.Contains(title, " - ") || strings.Contains(strings.ToLower(title), strings.ToLower(artist)):
+		return title
+	}
+	return artist + " - " + title
 }
 
 // androidClientArgs asks yt-dlp to use YouTube's Android player client. It is
@@ -252,6 +300,7 @@ func mpvNetworkArgs() []string {
 // streaming it. YouTube's googlevideo URLs are rejected without them.
 type audioStream struct {
 	URL          string
+	Title        string
 	HeaderFields string
 }
 
@@ -279,6 +328,7 @@ func extractAudioStream(ctx context.Context, ytDLPPath, pageURL string) (*audioS
 
 	var info struct {
 		URL         string            `json:"url"`
+		Title       string            `json:"title"`
 		HTTPHeaders map[string]string `json:"http_headers"`
 	}
 	if err := json.Unmarshal(out, &info); err != nil {
@@ -303,16 +353,16 @@ func extractAudioStream(ctx context.Context, ytDLPPath, pageURL string) (*audioS
 		}
 		fields = append(fields, key+": "+value)
 	}
-	return &audioStream{URL: info.URL, HeaderFields: strings.Join(fields, ",")}, nil
+	return &audioStream{URL: info.URL, Title: info.Title, HeaderFields: strings.Join(fields, ",")}, nil
 }
 
 // resolveRadioStreams resolves radio queue entries in parallel, falling back
 // to the original watch URL when extraction fails.
-func resolveRadioStreams(ctx context.Context, ytDLPPath string, urls []string) []*audioStream {
-	streams := make([]*audioStream, len(urls))
+func resolveRadioStreams(ctx context.Context, ytDLPPath string, tracks []musicTrack) []*audioStream {
+	streams := make([]*audioStream, len(tracks))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 4)
-	for i, pageURL := range urls {
+	for i, track := range tracks {
 		wg.Add(1)
 		go func(i int, pageURL string) {
 			defer wg.Done()
@@ -322,7 +372,7 @@ func resolveRadioStreams(ctx context.Context, ytDLPPath string, urls []string) [
 			if err == nil {
 				streams[i] = stream
 			}
-		}(i, pageURL)
+		}(i, track.URL)
 	}
 	wg.Wait()
 	return streams
@@ -385,10 +435,10 @@ func tracksHaveArtist(tracks []musicTrack) bool {
 	return true
 }
 
-// getRadioURLs expands YouTube's song radio mix into a finite queue so mpv
+// getRadioTracks expands YouTube's song radio mix into a finite queue so mpv
 // plays the recommended tracks one after another instead of treating the mix
 // page as a single video.
-func getRadioURLs(parent context.Context, ytDLPPath string, seed musicTrack) ([]string, error) {
+func getRadioTracks(parent context.Context, ytDLPPath string, seed musicTrack) ([]musicTrack, error) {
 	fmt.Fprintf(os.Stderr, "Loading similar-song radio for %q...\n", seed.Title)
 	values := url.Values{}
 	values.Set("v", seed.ID)
@@ -409,7 +459,7 @@ func getRadioURLs(parent context.Context, ytDLPPath string, seed musicTrack) ([]
 		err = json.Unmarshal(out, &parsed)
 	}
 	mixErr := err
-	queued := make([]string, 0, 15)
+	queued := make([]musicTrack, 0, 15)
 	seen := make(map[string]struct{})
 	if err == nil {
 		for _, entry := range parsed.Entries {
@@ -421,7 +471,8 @@ func getRadioURLs(parent context.Context, ytDLPPath string, seed musicTrack) ([]
 				continue
 			}
 			seen[id] = struct{}{}
-			queued = append(queued, "https://www.youtube.com/watch?v="+url.QueryEscape(id))
+			entry.URL = "https://www.youtube.com/watch?v=" + url.QueryEscape(id)
+			queued = append(queued, entry)
 			if len(queued) == cap(queued) {
 				break
 			}
@@ -446,7 +497,8 @@ func getRadioURLs(parent context.Context, ytDLPPath string, seed musicTrack) ([]
 			continue
 		}
 		seen[track.ID] = struct{}{}
-		queued = append(queued, "https://www.youtube.com/watch?v="+url.QueryEscape(track.ID))
+		track.URL = "https://www.youtube.com/watch?v=" + url.QueryEscape(track.ID)
+		queued = append(queued, track)
 		if len(queued) == 10 {
 			break
 		}

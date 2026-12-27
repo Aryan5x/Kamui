@@ -31,6 +31,9 @@ type mpvIPC struct {
 	conn io.ReadWriteCloser
 	r    *bufio.Reader
 	rid  int
+	// onEvent, when set, receives every event line that arrives while a
+	// command waits for its reply. Events are dropped otherwise.
+	onEvent func(line []byte)
 }
 
 func newIPC(conn io.ReadWriteCloser) *mpvIPC {
@@ -70,6 +73,9 @@ func (c *mpvIPC) command(cmd any) (any, error) {
 		}
 		if err := json.Unmarshal(line, &reply); err != nil {
 			continue // ignore non-JSON noise
+		}
+		if reply.Event != "" && c.onEvent != nil {
+			c.onEvent(line)
 		}
 		if reply.Event != "" || reply.RequestID == nil || *reply.RequestID != id {
 			continue
