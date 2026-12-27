@@ -34,9 +34,6 @@ Keys in --visualize mode:
   q / Ctrl+C  Quit`,
 	Args:  cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-
 		query := strings.TrimSpace(strings.Join(args, " "))
 		input := bufio.NewReader(os.Stdin)
 		mpvPath, err := player.LookPathTool("mpv")
@@ -100,15 +97,20 @@ Keys in --visualize mode:
 				if track.ID == "" {
 					return fmt.Errorf("radio needs a YouTube track ID")
 				}
-				radioTracks, err = getRadioTracks(ctx, ytDLPPath, track)
+				radioCtx, stopRadio := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+				radioTracks, err = getRadioTracks(radioCtx, ytDLPPath, track)
+				interrupted := radioCtx.Err() != nil
+				stopRadio()
+				if interrupted {
+					return nil
+				}
 				if err != nil {
-					if ctx.Err() != nil {
-						return nil
-					}
 					return err
 				}
 			}
 		}
+		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
 		label := "audio playback"
 		if radio {
 			label = fmt.Sprintf("radio (%d tracks queued)", len(radioTracks))
@@ -308,7 +310,7 @@ func playRadioPiped(ctx context.Context, mpvPath, ytDLPPath string, tracks []mus
 		if outcome == player.AudioQuit {
 			return nil
 		}
-		if outcome == player.AudioNext && renderer != nil {
+		if renderer != nil && (outcome == player.AudioNext || i < len(tracks)-1) {
 			renderer.Clear()
 		}
 	}

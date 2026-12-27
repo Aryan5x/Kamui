@@ -38,19 +38,11 @@ func shouldVisualize(flagOn bool, out *os.File) bool {
 // coverState shares cover-tracking state and an async cover fetch channel
 // across fallback retries and consecutive piped radio tracks.
 type coverState struct {
-	lastURL   string
-	wantURL   string
-	lines     int
-	cached    coverResult
-	coverOnce sync.Once
-	coverCh   chan coverResult
-}
-
-func (cs *coverState) ensureCoverCh() chan coverResult {
-	cs.coverOnce.Do(func() {
-		cs.coverCh = make(chan coverResult, 2)
-	})
-	return cs.coverCh
+	lastURL string
+	wantURL string
+	lines   int
+	mu      sync.Mutex
+	cached  coverResult
 }
 
 type coverResult struct {
@@ -161,6 +153,18 @@ func (v *vizRenderer) Render(snap player.AudioSnapshot, width int) {
 }
 
 func (v *vizRenderer) Clear() {
+	if term.IsTerminal(int(v.out.Fd())) {
+		restore, ok := enableVT(v.out)
+		if !ok {
+			v.drawnLines = 0
+			v.lastDrawn = 0
+			v.endedNewline = false
+			v.cs.lines = 0
+			v.cs.lastURL = ""
+			return
+		}
+		defer restore()
+	}
 	rows := v.drawnLines
 	extra := 0
 	if v.endedNewline {
@@ -204,34 +208,36 @@ func (v *vizRenderer) requestCover(nextURL string) {
 	if nextURL == "" || nextURL == v.cs.wantURL {
 		return
 	}
+	v.cs.mu.Lock()
 	v.cs.wantURL = nextURL
-	if v.cs.cached.url == nextURL && len(v.cs.cached.data) > 0 {
+	alreadyCached := v.cs.cached.url == nextURL && len(v.cs.cached.data) > 0
+	v.cs.mu.Unlock()
+	if alreadyCached {
 		return
 	}
-	coverCh := v.cs.ensureCoverCh()
 	go func(u string) {
 		res := fetchTrackCover(u, v.out)
-		select {
-		case coverCh <- res:
-		default:
+		if len(res.data) == 0 {
+			return
 		}
+		v.cs.mu.Lock()
+		if res.url == v.cs.wantURL {
+			v.cs.cached = res
+		}
+		v.cs.mu.Unlock()
 	}(nextURL)
 }
 
 func (v *vizRenderer) applyReadyCover() {
-	select {
-	case res := <-v.cs.ensureCoverCh():
-		if res.url == v.cs.wantURL && len(res.data) > 0 {
-			v.cs.cached = res
-		}
-	default:
-	}
-	if v.cs.cached.url == v.cs.wantURL && len(v.cs.cached.data) > 0 && v.cs.cached.url != v.cs.lastURL {
-		v.cs.lastURL = v.cs.cached.url
+	v.cs.mu.Lock()
+	ready := v.cs.cached
+	want := v.cs.wantURL
+	v.cs.mu.Unlock()
+	if ready.url == want && len(ready.data) > 0 && ready.url != v.cs.lastURL {
 		v.Clear()
-		_, _ = v.out.Write(v.cs.cached.data)
-		v.cs.lines = v.cs.cached.lines
-		v.cs.lastURL = v.cs.cached.url
+		_, _ = v.out.Write(ready.data)
+		v.cs.lines = ready.lines
+		v.cs.lastURL = ready.url
 	}
 }
 

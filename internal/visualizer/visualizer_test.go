@@ -193,6 +193,8 @@ func TestSanitizeTitleAndRendering(t *testing.T) {
 		{"csi_screen_clear", "\x1b[2J\x1b[HTime\x1b[31m!", "Time!"},
 		{"osc_bel_title", "\x1b]0;Evil Title\x07Good Song", "Good Song"},
 		{"osc_st_title", "\x1b]2;Evil\x1b\\Track", "Track"},
+		{"charset_escape", "\x1b(BTime", "Time"},
+		{"invalid_utf8", "A\xffBC", "A\ufffdBC"},
 		{"c1_csi", "\xc2\x9b31mRed\xc2\x9b0m Song", "Red Song"},
 		{"multiline_and_tabs", "Line 1\nLine 2\r\n\tLine 3", "Line 1 Line 2 Line 3"},
 		{"bell_bs_del", "A\aB\bC\x7fD", "ABCD"},

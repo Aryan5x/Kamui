@@ -9,6 +9,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // barBlocks maps normalized bar heights [0, 1] to Unicode block elements.
@@ -402,9 +403,17 @@ func (r *Renderer) renderTitleLine(s State) string {
 	if s.Paused {
 		stateText = "  PAUSED"
 	}
-	maxTitle := r.cfg.Width - displayWidth(badge) - displayWidth(queue) - displayWidth(stateText) - 2
-	if maxTitle < 8 {
-		maxTitle = 8
+	maxTitle := r.cfg.Width - displayWidth(badge) - displayWidth(queue) - displayWidth(stateText) - 1
+	if maxTitle < 4 && stateText != "" {
+		stateText = ""
+		maxTitle = r.cfg.Width - displayWidth(badge) - displayWidth(queue) - 1
+	}
+	if maxTitle < 4 && queue != "" {
+		queue = ""
+		maxTitle = r.cfg.Width - displayWidth(badge) - 1
+	}
+	if maxTitle < 1 {
+		maxTitle = 1
 	}
 	title = Truncate(title, maxTitle)
 	if r.cfg.UseColor {
@@ -424,20 +433,29 @@ func (r *Renderer) renderProgressLine(s State) string {
 	if s.PlaylistCount <= 1 {
 		controls = "[space] pause  [q] quit"
 	}
-	// Fit progress bar in whatever space remains.
-	barWidth := r.cfg.Width - len(times) - len(controls) - 6
+	// Fit progress bar in whatever space remains; drop hints/bar when narrow.
+	barWidth := r.cfg.Width - len(times) - len(controls) - 4
 	if barWidth < 6 {
-		// Drop controls hint on very narrow terminals.
 		controls = "[q]"
 		barWidth = r.cfg.Width - len(times) - len(controls) - 4
 	}
 	if barWidth < 4 {
-		barWidth = 4
+		controls = ""
+		barWidth = r.cfg.Width - len(times) - 2
 	}
 	if barWidth > 32 {
 		barWidth = 32
 	}
+	if barWidth < 4 {
+		if r.cfg.UseColor {
+			return fmt.Sprintf("\x1b[2m%s\x1b[0m", Truncate(times, r.cfg.Width))
+		}
+		return Truncate(times, r.cfg.Width)
+	}
 	bar := renderProgressBar(s.Elapsed, s.Duration, barWidth, r.cfg.UseColor)
+	if controls == "" {
+		return fmt.Sprintf("%s  %s", bar, times)
+	}
 	if r.cfg.UseColor {
 		return fmt.Sprintf("%s  %s  \x1b[2m%s\x1b[0m", bar, times, controls)
 	}
@@ -530,15 +548,7 @@ func SanitizeTitle(s string) string {
 			i = skipCSIBody(s, i+2)
 			continue
 		}
-		r := rune(s[i])
-		size := 1
-		if s[i] >= 0x80 {
-			for _, dec := range s[i:] {
-				r = dec
-				size = len(string(dec))
-				break
-			}
-		}
+		r, size := utf8.DecodeRuneInString(s[i:])
 		i += size
 		switch {
 		case r == '\r' || r == '\n' || r == '\t' || r == '\v' || r == '\f':
@@ -572,8 +582,16 @@ func skipEscapeSequence(s string, i int) int {
 		}
 		return len(s)
 	default:
-		// Two-byte escape sequence.
-		return i + 2
+		// Consume optional intermediate bytes (0x20..0x2F) and final byte
+		// (0x30..0x7E), e.g. character-set selection ESC ( B.
+		j := i + 1
+		for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2f {
+			j++
+		}
+		if j < len(s) {
+			return j + 1
+		}
+		return len(s)
 	}
 }
 
