@@ -43,7 +43,9 @@ back to browser links so you can pick another source yourself.
 ### Play music
 
 `kamui music "pink floyd"` searches YouTube, lists the best matches, and can
-play the selected track or queue a similar-song radio mix.
+play the selected track or queue a similar-song radio mix. While music plays,
+one line shows the track, the time, and the position in the queue. Press `n` for
+the next track, `p` to pause, and `q` to quit.
 
 <img src="docs/screenshots/music.png" alt="Kamui music search results for Pink Floyd" width="780">
 
