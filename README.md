@@ -403,20 +403,8 @@ audio keeps going without another prompt.
 
 ```sh
 kamui music "daft punk"
-kamui music --visualize "daft punk"   # inline visualizer and controls (--viz)
 kamui music "https://www.youtube.com/watch?v=..."
 ```
-
-Pass `--visualize` (or `--viz`) for an inline terminal music visualizer with
-audio-reactive spectrum bars, the current track title, elapsed/total time,
-radio queue position, and optional album art via `goimg` (respecting
-`NO_COLOR` and `GOIMG_PROTOCOL`). In visualizer mode:
-
-| Key | Action |
-| --- | --- |
-| `space` / `p` | Pause or resume |
-| `n` | Next track (radio queue) |
-| `q` / `Ctrl+C` | Quit |
 
 Music playback needs `mpv` and `yt-dlp`; `ffmpeg` is recommended and is
 installed by the setup scripts.
