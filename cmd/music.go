@@ -9,9 +9,11 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sakshamcozykun/kamui/internal/player"
@@ -21,8 +23,20 @@ import (
 var musicCmd = &cobra.Command{
 	Use:   "music <search terms or URL>",
 	Short: "Find and play music with yt-dlp and mpv",
+	Long: `Find and play music or similar-song radio with yt-dlp and mpv.
+
+Pass --visualize (or --viz) for an inline terminal visualizer with live
+track title, progress bar, queue position, and optional album art.
+
+Keys in --visualize mode:
+  space / p   Pause or resume
+  n           Next track (radio queue)
+  q / Ctrl+C  Quit`,
 	Args:  cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+
 		query := strings.TrimSpace(strings.Join(args, " "))
 		input := bufio.NewReader(os.Stdin)
 		mpvPath, err := player.LookPathTool("mpv")
@@ -36,6 +50,7 @@ var musicCmd = &cobra.Command{
 
 		playURL := query
 		title := query
+		coverURL := ""
 		radio := false
 		var radioTracks []musicTrack
 		if !isWebURL(query) {
@@ -75,6 +90,7 @@ var musicCmd = &cobra.Command{
 				playURL = track.URL
 			} else {
 				playURL = "https://www.youtube.com/watch?v=" + url.QueryEscape(track.ID)
+				coverURL = youtubeThumbnailURL(track.ID)
 			}
 			title = trackLabel(track)
 			fmt.Fprint(os.Stderr, "Play track [p] or start similar-song radio [r]? ")
@@ -84,8 +100,11 @@ var musicCmd = &cobra.Command{
 				if track.ID == "" {
 					return fmt.Errorf("radio needs a YouTube track ID")
 				}
-				radioTracks, err = getRadioTracks(cmd.Context(), ytDLPPath, track)
+				radioTracks, err = getRadioTracks(ctx, ytDLPPath, track)
 				if err != nil {
+					if ctx.Err() != nil {
+						return nil
+					}
 					return err
 				}
 			}
@@ -96,11 +115,22 @@ var musicCmd = &cobra.Command{
 		}
 		fmt.Fprintf(os.Stderr, "Starting %s...\n", label)
 		console := player.OpenConsole()
+		visualize := shouldVisualize(musicVizFlag, os.Stdout)
+		cs := &coverState{}
+		makeRenderer := func(fallback string, covers []string) player.AudioRenderer {
+			if !visualize {
+				return nil
+			}
+			return newVizRenderer(os.Stdout, fallback, covers, cs)
+		}
 
 		if radio {
 			// Resolve every queued track up front so mpv receives direct
 			// stream URLs with the headers YouTube requires.
-			streams := resolveRadioStreams(cmd.Context(), ytDLPPath, radioTracks)
+			streams := resolveRadioStreams(ctx, ytDLPPath, radioTracks)
+			if ctx.Err() != nil {
+				return nil
+			}
 			mpvArgs := append([]string{
 				"--no-video",
 				"--script-opts-append=ytdl_hook-exclude=googlevideo",
@@ -111,23 +141,36 @@ var musicCmd = &cobra.Command{
 					break
 				}
 			}
+			radioCovers := make([]string, len(radioTracks))
 			for i, stream := range streams {
+				radioCovers[i] = youtubeThumbnailURL(radioTracks[i].ID)
 				media := radioTracks[i].URL
 				if stream != nil && stream.URL != "" {
 					media = stream.URL
 				}
 				mpvArgs = append(mpvArgs, player.TitledMedia(trackLabel(radioTracks[i]), media)...)
 			}
-			_, err := player.PlayAudio(cmd.Context(), player.AudioOptions{
-				MpvPath: mpvPath,
-				Args:    mpvArgs,
-				Console: console,
+			outcome, err := player.PlayAudio(ctx, player.AudioOptions{
+				MpvPath:  mpvPath,
+				Args:     mpvArgs,
+				Console:  console,
+				Renderer: makeRenderer(title, radioCovers),
 			})
+			if outcome == player.AudioQuit || ctx.Err() != nil {
+				return nil
+			}
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "Direct radio streams were rejected; retrying with the alternate YouTube client...")
-				if err := playRadioPiped(cmd.Context(), mpvPath, ytDLPPath, radioTracks, console, androidClientArgs()...); err != nil {
+				if err := playRadioPiped(ctx, mpvPath, ytDLPPath, radioTracks, console, visualize, cs, androidClientArgs()...); err != nil {
+					if ctx.Err() != nil {
+						return nil
+					}
 					fmt.Fprintln(os.Stderr, "Alternate client failed; retrying through yt-dlp...")
-					return playRadioPiped(cmd.Context(), mpvPath, ytDLPPath, radioTracks, console)
+					err = playRadioPiped(ctx, mpvPath, ytDLPPath, radioTracks, console, visualize, cs)
+					if ctx.Err() != nil {
+						return nil
+					}
+					return err
 				}
 				return nil
 			}
@@ -136,22 +179,37 @@ var musicCmd = &cobra.Command{
 
 		// Single track: stream directly from YouTube. yt-dlp resolves the
 		// stream URL and its required HTTP headers; mpv does the streaming.
-		stream, err := extractAudioStream(cmd.Context(), ytDLPPath, playURL)
+		stream, err := extractAudioStream(ctx, ytDLPPath, playURL)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
 			return err
 		}
 		if title == playURL && stream.Title != "" {
 			title = stream.Title // a pasted link has no search result to name it
 		}
-		if err := playDirectAudio(cmd.Context(), mpvPath, title, stream, console); err != nil {
+		if outcome, err := playDirectAudio(ctx, mpvPath, title, stream, console, makeRenderer(title, []string{coverURL})); outcome == player.AudioQuit || ctx.Err() != nil {
+			return nil
+		} else if err != nil {
 			// Some networks reject the URLs from YouTube's default player
 			// client but accept the ones from its Android client. Let yt-dlp
 			// download through that client and pipe the audio into mpv.
 			fmt.Fprintln(os.Stderr, "Direct stream was rejected; retrying with the alternate YouTube client...")
-			opt := player.AudioOptions{MpvPath: mpvPath, Console: console}
-			if _, err := playPipedAudio(cmd.Context(), ytDLPPath, playURL, title, opt, androidClientArgs()...); err != nil {
+			opt := player.AudioOptions{
+				MpvPath:  mpvPath,
+				Console:  console,
+				Renderer: makeRenderer(title, []string{coverURL}),
+			}
+			if outcome, err := playPipedAudio(ctx, ytDLPPath, playURL, title, opt, androidClientArgs()...); outcome == player.AudioQuit || ctx.Err() != nil {
+				return nil
+			} else if err != nil {
 				fmt.Fprintln(os.Stderr, "Alternate client failed; retrying through yt-dlp...")
-				_, err = playPipedAudio(cmd.Context(), ytDLPPath, playURL, title, opt)
+				opt.Renderer = makeRenderer(title, []string{coverURL})
+				_, err = playPipedAudio(ctx, ytDLPPath, playURL, title, opt)
+				if ctx.Err() != nil {
+					return nil
+				}
 				return err
 			}
 			return nil
@@ -164,7 +222,7 @@ var musicCmd = &cobra.Command{
 // preferred path because mpv can seek in the stream, but a signed Google URL
 // is bound to the IP yt-dlp used. On dual-stack networks mpv may connect over
 // the other address family, and Google replies 403.
-func playDirectAudio(ctx context.Context, mpvPath, title string, stream *audioStream, console *player.Console) error {
+func playDirectAudio(ctx context.Context, mpvPath, title string, stream *audioStream, console *player.Console, renderer player.AudioRenderer) (player.Outcome, error) {
 	mpvArgs := append([]string{
 		"--no-video",
 		"--force-media-title=" + title,
@@ -175,8 +233,7 @@ func playDirectAudio(ctx context.Context, mpvPath, title string, stream *audioSt
 		mpvArgs = append(mpvArgs, "--http-header-fields="+stream.HeaderFields)
 	}
 	mpvArgs = append(mpvArgs, stream.URL)
-	_, err := player.PlayAudio(ctx, player.AudioOptions{MpvPath: mpvPath, Args: mpvArgs, Console: console})
-	return err
+	return player.PlayAudio(ctx, player.AudioOptions{MpvPath: mpvPath, Args: mpvArgs, Console: console, Renderer: renderer})
 }
 
 // playPipedAudio lets yt-dlp download the audio itself and pipe it into mpv.
@@ -231,19 +288,28 @@ func playPipedAudio(ctx context.Context, ytDLPPath, pageURL, title string, opt p
 	return outcome, playErr
 }
 
-func playRadioPiped(ctx context.Context, mpvPath, ytDLPPath string, tracks []musicTrack, console *player.Console, ytDLPExtra ...string) error {
+func playRadioPiped(ctx context.Context, mpvPath, ytDLPPath string, tracks []musicTrack, console *player.Console, visualize bool, cs *coverState, ytDLPExtra ...string) error {
 	for i, track := range tracks {
-		outcome, err := playPipedAudio(ctx, ytDLPPath, track.URL, trackLabel(track), player.AudioOptions{
-			MpvPath: mpvPath,
-			Console: console,
-			Track:   i + 1,
-			Tracks:  len(tracks),
+		label := trackLabel(track)
+		var renderer player.AudioRenderer
+		if visualize {
+			renderer = newVizRenderer(os.Stdout, label, []string{youtubeThumbnailURL(track.ID)}, cs)
+		}
+		outcome, err := playPipedAudio(ctx, ytDLPPath, track.URL, label, player.AudioOptions{
+			MpvPath:  mpvPath,
+			Console:  console,
+			Renderer: renderer,
+			Track:    i + 1,
+			Tracks:   len(tracks),
 		}, ytDLPExtra...)
 		if err != nil {
 			return err
 		}
 		if outcome == player.AudioQuit {
 			return nil
+		}
+		if outcome == player.AudioNext && renderer != nil {
+			renderer.Clear()
 		}
 	}
 	return nil
@@ -523,4 +589,8 @@ func isWebURL(value string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
-func init() { rootCmd.AddCommand(musicCmd) }
+func init() {
+	musicCmd.Flags().BoolVar(&musicVizFlag, "visualize", false, "Show an inline audio-reactive terminal visualizer and now-playing bar")
+	musicCmd.Flags().BoolVar(&musicVizFlag, "viz", false, "Alias for --visualize")
+	rootCmd.AddCommand(musicCmd)
+}
