@@ -22,4 +22,4 @@ require (
 	golang.org/x/image v0.36.0 // indirect
 )
 
-replace github.com/cozykun/goimg => github.com/Sakshamcozykun/goimg v0.0.0-20261227125459-3455e694b613
+replace github.com/cozykun/goimg => github.com/Sakshamcozykun/goimg v0.0.0-20261126192543-5e4ae20e8644

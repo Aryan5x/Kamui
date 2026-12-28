@@ -459,3 +459,63 @@ func TestPlayAudioWithMpv(t *testing.T) {
 		}
 	})
 }
+
+type recordingRenderer struct {
+	mu     sync.Mutex
+	events []string
+	snaps  []AudioSnapshot
+}
+
+func (r *recordingRenderer) Render(snap AudioSnapshot, _ int) {
+	r.mu.Lock()
+	r.snaps = append(r.snaps, snap)
+	r.mu.Unlock()
+}
+
+func (r *recordingRenderer) Clear() {}
+
+func (r *recordingRenderer) Close() {
+	r.mu.Lock()
+	r.events = append(r.events, "renderer_close")
+	r.mu.Unlock()
+}
+
+func TestFollowAudioRendererClosesBeforeRestoreOnCancel(t *testing.T) {
+	rend := &recordingRenderer{}
+	c := newTestConsole(t)
+	c.Console.raw = func() (func(), error) {
+		return func() {
+			rend.mu.Lock()
+			rend.events = append(rend.events, "raw_restore")
+			rend.mu.Unlock()
+		}, nil
+	}
+	client, server := net.Pipe()
+	t.Cleanup(func() { client.Close(); server.Close() })
+	startFakeMpv(t, server, &fakeMpv{onCommand: func(cmd any) (any, string, bool) {
+		return nil, "success", true
+	}})
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan Outcome, 1)
+	go func() {
+		result <- followAudio(ctx, newIPC(client), make(chan struct{}), AudioOptions{
+			Console:  c.Console,
+			Renderer: rend,
+		})
+	}()
+	waitFor(t, "renderer received snapshot", func() bool {
+		rend.mu.Lock()
+		defer rend.mu.Unlock()
+		return len(rend.snaps) > 0
+	})
+	cancel()
+	if got := <-result; got != AudioQuit {
+		t.Fatalf("outcome = %v, want AudioQuit", got)
+	}
+	rend.mu.Lock()
+	events := slices.Clone(rend.events)
+	rend.mu.Unlock()
+	if !slices.Equal(events, []string{"renderer_close", "raw_restore"}) {
+		t.Fatalf("cleanup order = %v, want [renderer_close raw_restore]", events)
+	}
+}
