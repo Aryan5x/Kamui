@@ -1,6 +1,6 @@
 #define MyAppName "Kamui"
 #ifndef KamuiVersion
-  #define KamuiVersion "0.4.0"
+  #define KamuiVersion "0.0.0"
 #endif
 #define MyAppPublisher "Saksham Gupta"
 #define MyAppURL "https://github.com/Sakshamcozykun/Kamui"
