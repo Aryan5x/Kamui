@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -94,19 +94,13 @@ func PlayAudio(ctx context.Context, opt AudioOptions) (Outcome, error) {
 	sock, cleanupSock := sessionIPCAddress()
 	defer cleanupSock()
 
-	mpvArgs := append([]string{"--input-ipc-server=" + sock}, opt.Args...)
-	if opt.Renderer != nil {
-		// Visualizer owns the terminal; never pop up a blank mpv window or
-		// let mpv write its own status line over the inline frames.
-		mpvArgs = append([]string{"--force-window=no", "--no-terminal"}, mpvArgs...)
-	}
+	// mpv keeps its terminal output until followAudio takes over, so playback
+	// still has a status line and keys when IPC is unavailable. mpv.exe on
+	// Windows switches to its GUI mode when it is started in a terminal, which
+	// would open a blank window and idle after the last track.
+	mpvArgs := append([]string{"--idle=no", "--force-window=no", "--input-ipc-server=" + sock}, opt.Args...)
 	cmd := exec.Command(opt.MpvPath, mpvArgs...)
-	cmd.Stdin = stdin
-	if opt.Renderer != nil {
-		cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
-	} else {
-		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, os.Stdout, os.Stderr
 	if err := cmd.Start(); err != nil {
 		return AudioEnded, fmt.Errorf("start mpv: %w", err)
 	}
@@ -128,6 +122,15 @@ func PlayAudio(ctx context.Context, opt AudioOptions) (Outcome, error) {
 	outcome := AudioEnded
 	if ipc != nil {
 		outcome = followAudio(ctx, ipc, exited, opt)
+	} else if strings.EqualFold(filepath.Ext(opt.MpvPath), ".exe") {
+		// mpv.exe cannot print its own status line, unlike mpv.com and mpv on
+		// other systems, so say why nothing is shown.
+		select {
+		case <-exited:
+		case <-ctx.Done():
+		default:
+			fmt.Fprintln(os.Stderr, "mpv controls are unavailable; still playing. Press Ctrl+C to stop.")
+		}
 	}
 	if outcome == AudioEnded {
 		select {

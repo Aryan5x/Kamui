@@ -44,8 +44,8 @@ back to browser links so you can pick another source yourself.
 
 `kamui music "pink floyd"` searches YouTube, lists the best matches, and can
 play the selected track or queue a similar-song radio mix. While music plays,
-one line shows the track, the time, and the position in the queue. Press `n` for
-the next track, `p` to pause, and `q` to quit.
+an inline visualizer shows the track, the time, and the position in the queue.
+Press `n` for the next track, `p` to pause, and `q` to quit.
 
 <img src="docs/screenshots/music.png" alt="Kamui music search results for Pink Floyd" width="780">
 
@@ -403,14 +403,15 @@ audio keeps going without another prompt.
 
 ```sh
 kamui music "daft punk"
-kamui music --visualize "daft punk"   # inline visualizer and controls (--viz)
+kamui music --viz=false "daft punk"   # plain now-playing line, no visualizer
 kamui music "https://www.youtube.com/watch?v=..."
 ```
 
-Pass `--visualize` (or `--viz`) for an inline terminal music visualizer with
-audio-reactive spectrum bars, the current track title, elapsed/total time,
-radio queue position, and optional album art via `goimg` (respecting
-`NO_COLOR` and `GOIMG_PROTOCOL`). In visualizer mode:
+Playback shows an inline terminal music visualizer with audio-reactive
+spectrum bars, the current track title, elapsed/total time, radio queue
+position, and optional album art via `goimg` (respecting `NO_COLOR` and
+`GOIMG_PROTOCOL`). Pass `--viz=false` (or `--visualize=false`) for the plain
+now-playing line instead. Keys during playback:
 
 | Key | Action |
 | --- | --- |

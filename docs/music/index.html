@@ -56,8 +56,8 @@
         <p>Looks up tracks with <code>yt-dlp</code>, prints the top matches, and asks whether to play the selected track or start a similar-song radio queue. While music plays, press <code>n</code> for the next track, <code>p</code> (or <code>space</code>) to pause, and <code>q</code> to quit.</p>
 
         <h3>Inline terminal visualizer</h3>
-        <pre><code>kamui music --visualize "pink floyd"   # alias: --viz</code></pre>
-        <p>Pass <code>--visualize</code> (or <code>--viz</code>) for an inline terminal visualizer with audio-reactive spectrum bars, the current track title, elapsed/total time, radio queue position, and optional album art (respects <code>NO_COLOR</code> and <code>GOIMG_PROTOCOL</code>).</p>
+        <pre><code>kamui music --viz=false "pink floyd"   # turn the visualizer off</code></pre>
+        <p>Playback shows an inline terminal visualizer by default, with audio-reactive spectrum bars, the current track title, elapsed/total time, radio queue position, and optional album art (respects <code>NO_COLOR</code> and <code>GOIMG_PROTOCOL</code>). Pass <code>--viz=false</code> (or <code>--visualize=false</code>) for the plain now-playing line instead.</p>
         <p class="muted">Keys: <code>space</code> / <code>p</code> pause or resume · <code>n</code> next track (radio queue) · <code>q</code> / <code>Ctrl+C</code> quit.</p>
 
         <h3>Play a YouTube link</h3>

@@ -63,6 +63,27 @@ func TestNormalizeCoverNewlines(t *testing.T) {
 	}
 }
 
+func TestVisualizerIsOnByDefaultAndCanBeTurnedOff(t *testing.T) {
+	defer func(old bool) { musicVizFlag = old }(musicVizFlag)
+
+	if !musicVizFlag {
+		t.Fatal("expected the visualizer to be on by default")
+	}
+	for _, name := range []string{"visualize", "viz"} {
+		flag := musicCmd.Flags().Lookup(name)
+		if flag == nil || flag.DefValue != "true" {
+			t.Fatalf("expected --%s to default to true, got %+v", name, flag)
+		}
+		if err := flag.Value.Set("false"); err != nil {
+			t.Fatal(err)
+		}
+		if musicVizFlag {
+			t.Fatalf("expected --%s=false to turn the visualizer off", name)
+		}
+		musicVizFlag = true
+	}
+}
+
 func TestShouldVisualizeRespectsGuards(t *testing.T) {
 	f, err := os.Create(filepath.Join(t.TempDir(), "out.txt"))
 	if err != nil {

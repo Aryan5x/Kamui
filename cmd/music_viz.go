@@ -14,7 +14,7 @@ import (
 	"golang.org/x/term"
 )
 
-// musicVizFlag controls the opt-in --visualize / --viz mode.
+// musicVizFlag controls the --visualize / --viz mode, which is on by default.
 var musicVizFlag bool
 
 // shouldVisualize reports whether the inline ANSI visualizer should run.

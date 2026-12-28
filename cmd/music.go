@@ -25,14 +25,15 @@ var musicCmd = &cobra.Command{
 	Short: "Find and play music with yt-dlp and mpv",
 	Long: `Find and play music or similar-song radio with yt-dlp and mpv.
 
-Pass --visualize (or --viz) for an inline terminal visualizer with live
-track title, progress bar, queue position, and optional album art.
+Playback shows an inline terminal visualizer with live track title,
+progress bar, queue position, and optional album art. Pass --viz=false
+(or --visualize=false) for the plain now-playing line instead.
 
-Keys in --visualize mode:
+Keys during playback:
   space / p   Pause or resume
   n           Next track (radio queue)
   q / Ctrl+C  Quit`,
-	Args:  cobra.MinimumNArgs(1),
+	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		query := strings.TrimSpace(strings.Join(args, " "))
 		input := bufio.NewReader(os.Stdin)
@@ -598,7 +599,7 @@ func isWebURL(value string) bool {
 }
 
 func init() {
-	musicCmd.Flags().BoolVar(&musicVizFlag, "visualize", false, "Show an inline audio-reactive terminal visualizer and now-playing bar")
-	musicCmd.Flags().BoolVar(&musicVizFlag, "viz", false, "Alias for --visualize")
+	musicCmd.Flags().BoolVar(&musicVizFlag, "visualize", true, "Show an inline audio-reactive terminal visualizer and now-playing bar")
+	musicCmd.Flags().BoolVar(&musicVizFlag, "viz", true, "Alias for --visualize")
 	rootCmd.AddCommand(musicCmd)
 }

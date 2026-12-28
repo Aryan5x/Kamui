@@ -519,3 +519,53 @@ func TestFollowAudioRendererClosesBeforeRestoreOnCancel(t *testing.T) {
 		t.Fatalf("cleanup order = %v, want [renderer_close raw_restore]", events)
 	}
 }
+
+// The test binary stands in for an mpv without IPC when this variable is set.
+const fakeMpvEnv = "KAMUI_TEST_MPV_WITHOUT_IPC"
+
+func init() {
+	if os.Getenv(fakeMpvEnv) != "" {
+		fmt.Println("mpv status line", os.Args[1:])
+		os.Exit(0)
+	}
+}
+
+func TestPlayAudioLeavesTerminalToMpvWithoutIPC(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(fakeMpvEnv, "1")
+	out, err := os.Create(filepath.Join(t.TempDir(), "out.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	stdout := os.Stdout
+	os.Stdout = out
+	defer func() { os.Stdout = stdout }()
+
+	rend := &recordingRenderer{}
+	outcome, err := PlayAudio(context.Background(), AudioOptions{
+		MpvPath:  self,
+		Args:     []string{"song"},
+		Console:  newTestConsole(t).Console,
+		Renderer: rend,
+	})
+	if outcome != AudioEnded || err != nil {
+		t.Fatalf("PlayAudio = %v, %v", outcome, err)
+	}
+	got, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "mpv status line") || strings.Contains(string(got), "--no-terminal") {
+		t.Fatalf("mpv should keep its own status line without IPC, got %q", got)
+	}
+	if !strings.Contains(string(got), "--idle=no") {
+		t.Fatalf("mpv must exit after the last track, got %q", got)
+	}
+	if len(rend.snaps) != 0 {
+		t.Fatal("the visualizer should not draw without IPC")
+	}
+}
