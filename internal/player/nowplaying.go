@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -30,9 +31,32 @@ const (
 )
 
 const (
-	audioPoll      = 250 * time.Millisecond
-	audioExitGrace = 2 * time.Second
+	audioPoll         = 250 * time.Millisecond
+	vizPoll           = 80 * time.Millisecond
+	audioExitGrace    = 2 * time.Second
+	astatsFilterLabel = "kamui_stats"
 )
+
+// AudioSnapshot holds the playback state passed to an optional AudioRenderer.
+type AudioSnapshot struct {
+	Title    string
+	Position float64
+	Duration float64
+	Track    int // 1-based; 0 when unknown
+	Tracks   int
+	Paused   bool
+	// RawAstats holds af-metadata/kamui_stats when mpv's lavfi astats filter is active.
+	RawAstats any
+}
+
+// AudioRenderer draws custom inline playback frames during PlayAudio (such as
+// the --visualize spectrum display). Close is always called before raw mode is
+// restored when the session ends (including on Ctrl+C and SIGTERM).
+type AudioRenderer interface {
+	Render(snap AudioSnapshot, width int)
+	Clear()
+	Close()
+}
 
 // AudioOptions configures one mpv audio session.
 type AudioOptions struct {
@@ -40,6 +64,9 @@ type AudioOptions struct {
 	Args    []string // mpv options and media, without IPC or terminal options
 	Stdin   *os.File // piped audio; nil shares the terminal with mpv
 	Console *Console // nil plays without a now-playing line
+	// Renderer, when non-nil, replaces the single-line now-playing status
+	// with a custom inline renderer (e.g. --visualize).
+	Renderer AudioRenderer
 	// Track and Tracks give the queue position (1-based) when every track gets
 	// its own mpv. Leave them zero to follow mpv's own playlist.
 	Track, Tracks int
@@ -67,7 +94,12 @@ func PlayAudio(ctx context.Context, opt AudioOptions) (Outcome, error) {
 	sock, cleanupSock := sessionIPCAddress()
 	defer cleanupSock()
 
-	cmd := exec.Command(opt.MpvPath, append([]string{"--input-ipc-server=" + sock}, opt.Args...)...)
+	// mpv keeps its terminal output until followAudio takes over, so playback
+	// still has a status line and keys when IPC is unavailable. mpv.exe on
+	// Windows switches to its GUI mode when it is started in a terminal, which
+	// would open a blank window and idle after the last track.
+	mpvArgs := append([]string{"--idle=no", "--force-window=no", "--input-ipc-server=" + sock}, opt.Args...)
+	cmd := exec.Command(opt.MpvPath, mpvArgs...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, os.Stdout, os.Stderr
 	if err := cmd.Start(); err != nil {
 		return AudioEnded, fmt.Errorf("start mpv: %w", err)
@@ -90,11 +122,23 @@ func PlayAudio(ctx context.Context, opt AudioOptions) (Outcome, error) {
 	outcome := AudioEnded
 	if ipc != nil {
 		outcome = followAudio(ctx, ipc, exited, opt)
+	} else if strings.EqualFold(filepath.Ext(opt.MpvPath), ".exe") {
+		// mpv.exe cannot print its own status line, unlike mpv.com and mpv on
+		// other systems, so say why nothing is shown.
+		select {
+		case <-exited:
+		case <-ctx.Done():
+		default:
+			fmt.Fprintln(os.Stderr, "mpv controls are unavailable; still playing. Press Ctrl+C to stop.")
+		}
 	}
 	if outcome == AudioEnded {
 		select {
 		case <-exited:
 			if ctx.Err() == nil {
+				if exitErr != nil && opt.Renderer != nil {
+					opt.Renderer.Clear()
+				}
 				return AudioEnded, exitErr
 			}
 		case <-ctx.Done():
@@ -114,11 +158,12 @@ func PlayAudio(ctx context.Context, opt AudioOptions) (Outcome, error) {
 
 // audioState is the playback state collected from mpv property events.
 type audioState struct {
-	title    string
-	pos, dur float64
-	entry    int // 0-based playlist position, negative while unknown
-	count    int
-	paused   bool
+	title     string
+	pos, dur  float64
+	entry     int // 0-based playlist position, negative while unknown
+	count     int
+	paused    bool
+	rawAstats any
 }
 
 // audioProperties are the mpv properties behind the now-playing line.
@@ -154,6 +199,8 @@ func (s *audioState) apply(line []byte) {
 		s.count, _ = intValue(ev.Data)
 	case "pause":
 		s.paused, _ = ev.Data.(bool)
+	case "af-metadata/" + astatsFilterLabel:
+		s.rawAstats = ev.Data
 	}
 }
 
@@ -225,23 +272,60 @@ func followAudio(ctx context.Context, ipc *mpvIPC, exited <-chan struct{}, opt A
 	// clean state and there is only one reader for the keys.
 	keys, restore := opt.Console.startKeys()
 	defer restore()
-	// mpv may have printed its own status before the handover, so the first
-	// draw clears the whole line.
-	status := &statusLine{out: opt.Console.out, used: opt.Console.width() - 1}
-	defer status.finish()
 
-	tick := time.NewTicker(audioPoll)
+	var status *statusLine
+	if opt.Renderer != nil {
+		// Restore cursor / clear renderer state before raw mode is undone.
+		defer opt.Renderer.Close()
+	} else {
+		// mpv may have printed its own status before the handover, so the first
+		// draw clears the whole line.
+		status = &statusLine{out: opt.Console.out, used: opt.Console.width() - 1}
+		defer status.finish()
+	}
+
+	statsTried := false
+
+	pollInterval := audioPoll
+	if opt.Renderer != nil {
+		pollInterval = vizPoll
+	}
+	tick := time.NewTicker(pollInterval)
 	defer tick.Stop()
-	helpShown := keys == nil
+	helpShown := keys == nil || opt.Renderer != nil
 	for {
-		// The keys get a line of their own, so a narrow terminal cannot push
-		// them out. Whether n is one of them is known with the queue length.
-		if _, tracks := state.queue(opt); !helpShown && tracks > 0 {
-			status.draw(keyHelp(tracks))
-			status.finish()
-			helpShown = true
+		if opt.Renderer != nil {
+			if !statsTried && (state.dur > 0 || state.pos > 0) {
+				statsTried = true
+				spec := "@" + astatsFilterLabel + ":lavfi=[astats=metadata=1:reset=1]"
+				if _, err := ipc.command([]any{"af", "add", spec}); err != nil {
+					if lostIPC(err) {
+						return AudioEnded
+					}
+				} else if _, err := ipc.command([]any{"observe_property", len(audioProperties) + 1, "af-metadata/" + astatsFilterLabel}); lostIPC(err) {
+					return AudioEnded
+				}
+			}
+			track, tracks := state.queue(opt)
+			opt.Renderer.Render(AudioSnapshot{
+				Title:     state.title,
+				Position:  state.pos,
+				Duration:  state.dur,
+				Track:     track,
+				Tracks:    tracks,
+				Paused:    state.paused,
+				RawAstats: state.rawAstats,
+			}, opt.Console.width())
+		} else {
+			// The keys get a line of their own, so a narrow terminal cannot push
+			// them out. Whether n is one of them is known with the queue length.
+			if _, tracks := state.queue(opt); !helpShown && tracks > 0 {
+				status.draw(keyHelp(tracks))
+				status.finish()
+				helpShown = true
+			}
+			status.draw(state.line(opt, opt.Console.width()))
 		}
-		status.draw(state.line(opt, opt.Console.width()))
 		// Events are only read while a command waits for its reply, so each
 		// turn sends one. client_name is a query without side effects.
 		request := []any{"client_name"}
@@ -256,7 +340,7 @@ func followAudio(ctx context.Context, ipc *mpvIPC, exited <-chan struct{}, opt A
 			case key.Kind == picker.KeyInterrupt || isRune(key, 'q'):
 				_ = ipc.quit()
 				return AudioQuit
-			case isRune(key, 'p'):
+			case isRune(key, 'p') || isRune(key, ' '):
 				request = []any{"cycle", "pause"}
 			case isRune(key, 'n'):
 				if opt.Tracks == 0 {
