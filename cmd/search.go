@@ -37,7 +37,7 @@ var searchCmd = &cobra.Command{
 func init() {
 	rootCmd.AddCommand(searchCmd)
 	searchCmd.Flags().StringVar(&searchSection, "section", "", "only search sections containing this text")
-	searchCmd.Flags().BoolVar(&searchRefresh, "refresh", false, "re-probe sites before searching")
+	searchCmd.Flags().BoolVar(&searchRefresh, "refresh", false, "ignore cached search and probe results")
 	searchCmd.Flags().IntVar(&searchWorkers, "workers", 32, "how many sites to search at once")
 	searchCmd.Flags().DurationVar(&searchTimeout, "timeout", 8*time.Second, "per-request timeout")
 	searchCmd.Flags().IntVar(&searchLimit, "limit", 25, "maximum results to show")
@@ -46,37 +46,98 @@ func init() {
 	searchCmd.Flags().BoolVar(&searchJSON, "json", false, "print raw JSON instead of a table")
 }
 
+type cachedSearchRequest struct {
+	Command    string
+	Query      string
+	Section    string
+	Max        int
+	SourceCap  int
+	Refresh    bool
+	Config     search.Config
+	OnLoading  func()
+	OnChecking func(sources []fmhy.Source)
+	OnSearch   func(sources, alive []fmhy.Source)
+}
+
+func cachedVideoSearch(req cachedSearchRequest) ([]search.Result, []search.Attempt, error) {
+	cache := newSearchCache()
+	dir := cacheDir()
+	scope := search.CacheScope{
+		Command:   req.Command,
+		Section:   req.Section,
+		Max:       req.Max,
+		Limit:     req.Config.Limit,
+		NoDedupe:  req.Config.NoDedupe,
+		Catalogue: catalogueFingerprint(dir),
+	}
+	if req.Refresh {
+		_ = cache.Delete(scope, req.Query)
+	} else if cached, age, ok := cache.Load(scope, req.Query); ok {
+		fmt.Fprintf(os.Stderr, "using cached results from %s\n", search.FormatAge(age))
+		return cached, nil, nil
+	}
+
+	if req.OnLoading != nil {
+		req.OnLoading()
+	}
+	all, err := loadVideoSources()
+	if err != nil {
+		return nil, nil, err
+	}
+	sources := filter(all, req.Section, false)
+	if req.Max > 0 && len(sources) > req.Max {
+		sources = sources[:req.Max]
+	}
+	if req.SourceCap > 0 && len(sources) > req.SourceCap {
+		sources = sources[:req.SourceCap]
+	}
+	if len(sources) == 0 {
+		return nil, nil, fmt.Errorf("no sources matched")
+	}
+
+	if req.OnChecking != nil {
+		req.OnChecking(sources)
+	}
+	alive, err := aliveSources(sources, req.Refresh)
+	if err != nil {
+		return nil, nil, err
+	}
+	if req.OnSearch != nil {
+		req.OnSearch(sources, alive)
+	}
+
+	cfg := req.Config
+	searchCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	results, attempts := search.Run(searchCtx, alive, req.Query, cfg)
+	// Fast searches often miss slow sites. If there are no matches, retry the
+	// full selected set with a longer per-request timeout, including sites the
+	// quick availability probe classified as dead.
+	if len(results) == 0 {
+		fmt.Fprintln(os.Stderr, "no matches yet; retrying sources with a 15s timeout...")
+		cfg.Timeout = 15 * time.Second
+		retryCtx, cancelRetry := context.WithTimeout(context.Background(), 2*time.Minute)
+		results, attempts = search.Run(retryCtx, sources, req.Query, cfg)
+		cancelRetry()
+	}
+
+	if len(results) > 0 {
+		scope.Catalogue = catalogueFingerprint(dir)
+		if err := cache.Save(scope, req.Query, results); err != nil {
+			fmt.Fprintf(os.Stderr, "kamui: could not cache search results: %v\n", err)
+		}
+	}
+	return results, attempts, nil
+}
+
 func runSearch(cmd *cobra.Command, args []string) error {
 	query := strings.TrimSpace(strings.Join(args, " "))
 	if query == "" {
 		return fmt.Errorf("usage: kamui search [flags] <title>")
 	}
 
-	fmt.Fprintf(os.Stderr, "loading source catalogue for %q...\n", query)
-	all, err := loadSources()
-	if err != nil {
-		return err
-	}
-	sources := filter(all, searchSection, false)
-	if searchMax > 0 && len(sources) > searchMax {
-		sources = sources[:searchMax]
-	}
 	// Search enough sources to find cross-provider diversity.
 	const maxSearchSources = 200
-	if len(sources) > maxSearchSources {
-		sources = sources[:maxSearchSources]
-	}
-	if len(sources) == 0 {
-		return fmt.Errorf("no sources matched")
-	}
-
-	fmt.Fprintf(os.Stderr, "checking %d sources for availability...\n", len(sources))
-	alive, err := aliveSources(sources, searchRefresh)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(os.Stderr, "searching %d live sites...\n", len(alive))
-
 	cfg := search.DefaultConfig()
 	cfg.Workers = searchWorkers
 	cfg.Timeout = searchTimeout
@@ -87,19 +148,27 @@ func runSearch(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	fmt.Fprintf(os.Stderr, "searching %d live sites for %q...\n", len(alive), query)
-	searchCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	results, attempts := search.Run(searchCtx, alive, query, cfg)
-	// Fast searches often miss slow sites. If there are no matches, retry the
-	// full selected set with a longer per-request timeout, including sites the
-	// quick availability probe classified as dead.
-	if len(results) == 0 {
-		fmt.Fprintln(os.Stderr, "no matches yet; retrying sources with a 15s timeout...")
-		cfg.Timeout = 15 * time.Second
-		retryCtx, cancelRetry := context.WithTimeout(context.Background(), 2*time.Minute)
-		results, attempts = search.Run(retryCtx, sources, query, cfg)
-		cancelRetry()
+	results, attempts, err := cachedVideoSearch(cachedSearchRequest{
+		Command:   "search",
+		Query:     query,
+		Section:   searchSection,
+		Max:       searchMax,
+		SourceCap: maxSearchSources,
+		Refresh:   searchRefresh,
+		Config:    cfg,
+		OnLoading: func() {
+			fmt.Fprintf(os.Stderr, "loading source catalogue for %q...\n", query)
+		},
+		OnChecking: func(sources []fmhy.Source) {
+			fmt.Fprintf(os.Stderr, "checking %d sources for availability...\n", len(sources))
+		},
+		OnSearch: func(_ []fmhy.Source, alive []fmhy.Source) {
+			fmt.Fprintf(os.Stderr, "searching %d live sites...\n", len(alive))
+			fmt.Fprintf(os.Stderr, "searching %d live sites for %q...\n", len(alive), query)
+		},
+	})
+	if err != nil {
+		return err
 	}
 
 	if searchDebug {
@@ -123,7 +192,10 @@ func runSearch(cmd *cobra.Command, args []string) error {
 }
 
 func aliveSources(sources []fmhy.Source, refresh bool) ([]fmhy.Source, error) {
-	path := filepath.Join(cacheDir(), "probe.json")
+	path := ""
+	if dir := cacheDir(); dir != "" {
+		path = filepath.Join(dir, "probe.json")
+	}
 
 	results, ok := probe.Load(path, probeTTL)
 	if !ok || refresh {
@@ -133,6 +205,7 @@ func aliveSources(sources []fmhy.Source, refresh bool) ([]fmhy.Source, error) {
 		if err := probe.Save(path, results); err != nil {
 			fmt.Fprintf(os.Stderr, "kamui: could not cache probe results: %v\n", err)
 		}
+		_ = newSearchCache().Invalidate()
 	} else {
 		// Cache exists but may not cover all sources. Probe any missing ones.
 		cachedByHost := make(map[string]probe.Result, len(results))

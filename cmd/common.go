@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,9 +10,17 @@ import (
 
 	"github.com/sakshamcozykun/kamui/internal/extras"
 	"github.com/sakshamcozykun/kamui/internal/fmhy"
+	"github.com/sakshamcozykun/kamui/internal/search"
 )
 
 const probeTTL = 12 * time.Hour
+
+// searchNow and loadVideoSources are package hooks replaced by tests for
+// deterministic clock control and offline source injection.
+var (
+	searchNow        = time.Now
+	loadVideoSources = loadSources
+)
 
 // nonMediaHosts are domains the wiki lists for discussion, metadata or tools
 // rather than streaming. Probing and searching them wastes workers and can
@@ -60,6 +69,35 @@ func cacheDir() string {
 		return ""
 	}
 	return filepath.Join(base, "kamui")
+}
+
+func searchCacheDir() string {
+	dir := cacheDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "search")
+}
+
+func newSearchCache() *search.Cache {
+	c := search.NewCache(searchCacheDir())
+	c.Now = searchNow
+	return c
+}
+
+// catalogueFingerprint identifies the currently cached video wiki file so
+// an updated catalogue invalidates cached search entries even on cache lookup.
+func catalogueFingerprint(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	path := filepath.Join(dir, "fmhy", fmhy.DocVideo)
+	info, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	etag, _ := os.ReadFile(path + ".etag")
+	return fmt.Sprintf("%d:%d:%s", info.ModTime().UnixNano(), info.Size(), strings.TrimSpace(string(etag)))
 }
 
 // filter keeps the sources the user asked for. Kept as its own function so it
@@ -153,7 +191,13 @@ func loadReadingSources() ([]fmhy.Source, error) {
 }
 
 func loadDoc(doc string) ([]fmhy.Source, error) {
-	client := fmhy.NewClient(cacheDir())
+	dir := cacheDir()
+	client := fmhy.NewClient(dir)
+	if dir != "" && doc == fmhy.DocVideo {
+		client.OnRefresh = func(string) {
+			_ = newSearchCache().Invalidate()
+		}
+	}
 	body, err := client.Fetch(context.Background(), doc)
 	if err != nil {
 		return nil, err

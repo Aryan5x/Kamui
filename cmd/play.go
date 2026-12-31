@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sakshamcozykun/kamui/internal/fmhy"
 	"github.com/sakshamcozykun/kamui/internal/imdb"
 	"github.com/sakshamcozykun/kamui/internal/library"
 	movieresolver "github.com/sakshamcozykun/kamui/internal/movie"
@@ -49,6 +50,7 @@ func init() {
 	playCmd.Flags().DurationVar(&playTimeout, "timeout", playTimeout, "per-site timeout")
 	playCmd.Flags().BoolVar(&playPick, "pick", playPick, "show a list and ask which one to play")
 	playCmd.Flags().BoolVar(&playDebug, "debug", playDebug, "show what each site did")
+	playCmd.Flags().BoolVar(&playRefresh, "refresh", playRefresh, "ignore cached search and probe results")
 	playCmd.Flags().StringVar(&playSubtitle, "subtitle", "", "local subtitle file to load in mpv")
 }
 
@@ -120,52 +122,13 @@ func playQuery(title, subtitle string) error {
 
 	// Step 3: fall back to generic site search and yt-dlp extraction.
 	fmt.Fprintln(os.Stderr, "falling back to generic search...")
-
-	all, err := loadSources()
-	if err != nil {
-		return err
-	}
-	sources := all
-	if playMax > 0 && len(sources) > playMax {
-		sources = sources[:playMax]
-	}
-	// Search enough sources to find multiple providers. If we only check 20,
-	// we might find just one match. Checking 60–100 gives cross-provider
-	// diversity: Dune from Reelix, Dune from Chillflix, Dune from ArrowTV.
-	const maxPlaySources = 200
-	if len(sources) > maxPlaySources {
-		sources = sources[:maxPlaySources]
-	}
-
-	alive, err := aliveSources(sources, false)
-	if err != nil {
-		return err
-	}
 	searchTitle := title
 	if strings.TrimSpace(movie.Title) != "" {
 		searchTitle = movie.Title
 	}
-	fmt.Fprintf(os.Stderr, "searching %d live sites for %q...\n", len(alive), searchTitle)
-
-	cfg := search.DefaultConfig()
-	cfg.Workers = 32
-	cfg.Timeout = 3 * time.Second
-	cfg.Limit = 10
-	cfg.OnProgress = func(done, total int) {
-		if done == total || done%5 == 0 {
-			fmt.Fprintf(os.Stderr, "search progress: %d/%d sites checked\n", done, total)
-		}
-	}
-
-	searchCtx, cancelSearch := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancelSearch()
-	searchResults, _ := search.Run(searchCtx, alive, searchTitle, cfg)
-	if len(searchResults) == 0 {
-		fmt.Fprintln(os.Stderr, "no matches yet; retrying sources with a 15s timeout...")
-		cfg.Timeout = 15 * time.Second
-		retryCtx, cancelRetry := context.WithTimeout(context.Background(), 2*time.Minute)
-		searchResults, _ = search.Run(retryCtx, sources, searchTitle, cfg)
-		cancelRetry()
+	searchResults, err := fallbackPlaySearch(searchTitle)
+	if err != nil {
+		return err
 	}
 	if len(searchResults) == 0 {
 		return fmt.Errorf("no playable stream found")
@@ -420,18 +383,42 @@ func selectQuery(title string) error {
 	if selectedMovie != nil && strings.TrimSpace(selectedMovie.Title) != "" {
 		searchTitle = selectedMovie.Title
 	}
-	fmt.Fprintf(os.Stderr, "Searching browser links for %q...\n", searchTitle)
-	fmt.Fprintln(os.Stderr, "Loading source catalogue...")
-	all, err := loadSources()
-	if err != nil {
-		return err
+	return selectBrowserLinks(searchTitle, selectedMovie)
+}
+
+func fallbackPlaySearch(searchTitle string) ([]search.Result, error) {
+	// Search enough sources to find multiple providers. If we only check 20,
+	// we might find just one match. Checking 60–100 gives cross-provider
+	// diversity: Dune from Reelix, Dune from Chillflix, Dune from ArrowTV.
+	const maxPlaySources = 200
+	cfg := search.DefaultConfig()
+	cfg.Workers = 32
+	cfg.Timeout = 3 * time.Second
+	cfg.Limit = 10
+	cfg.OnProgress = func(done, total int) {
+		if done == total || done%5 == 0 {
+			fmt.Fprintf(os.Stderr, "search progress: %d/%d sites checked\n", done, total)
+		}
 	}
+
+	results, _, err := cachedVideoSearch(cachedSearchRequest{
+		Command:   "play",
+		Query:     searchTitle,
+		Max:       playMax,
+		SourceCap: maxPlaySources,
+		Refresh:   playRefresh,
+		Config:    cfg,
+		OnSearch: func(_ []fmhy.Source, alive []fmhy.Source) {
+			fmt.Fprintf(os.Stderr, "searching %d live sites for %q...\n", len(alive), searchTitle)
+		},
+	})
+	return results, err
+}
+
+func selectBrowserLinks(searchTitle string, selectedMovie *imdb.Movie) error {
+	fmt.Fprintf(os.Stderr, "Searching browser links for %q...\n", searchTitle)
 	// Search enough sources to find 5 results matching the exact movie.
 	const maxBrowserSearchSources = 150
-	if len(all) > maxBrowserSearchSources {
-		all = all[:maxBrowserSearchSources]
-	}
-	fmt.Fprintf(os.Stderr, "Searching %d sites for %q...\n", len(all), searchTitle)
 	cfg := search.DefaultConfig()
 	cfg.Workers = 24
 	cfg.Timeout = 3 * time.Second
@@ -442,21 +429,23 @@ func selectQuery(title string) error {
 			fmt.Fprintf(os.Stderr, "search progress: %d/%d sites checked\n", done, total)
 		}
 	}
-	alive, err := aliveSources(all, false)
+
+	results, _, err := cachedVideoSearch(cachedSearchRequest{
+		Command:   "select",
+		Query:     searchTitle,
+		Max:       playMax,
+		SourceCap: maxBrowserSearchSources,
+		Refresh:   playRefresh,
+		Config:    cfg,
+		OnLoading: func() {
+			fmt.Fprintln(os.Stderr, "Loading source catalogue...")
+		},
+		OnSearch: func(sources, _ []fmhy.Source) {
+			fmt.Fprintf(os.Stderr, "Searching %d sites for %q...\n", len(sources), searchTitle)
+		},
+	})
 	if err != nil {
 		return err
-	}
-	searchCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	results, _ := search.Run(searchCtx, alive, searchTitle, cfg)
-	if len(results) == 0 {
-		// The fast pass can miss slow sites. Retry the full selected set with
-		// a longer timeout, including sites the availability probe skipped.
-		fmt.Fprintln(os.Stderr, "no matches yet; retrying sources with a 15s timeout...")
-		cfg.Timeout = 15 * time.Second
-		retryCtx, cancelRetry := context.WithTimeout(context.Background(), 2*time.Minute)
-		results, _ = search.Run(retryCtx, all, searchTitle, cfg)
-		cancelRetry()
 	}
 	if len(results) == 0 {
 		return fmt.Errorf("no results for %q", searchTitle)
