@@ -11,12 +11,13 @@ import (
 )
 
 var (
-	playMax     int
-	playWorkers int
-	playTimeout time.Duration
-	playPick    bool
-	playDebug   bool
-	playRefresh bool
+	playMax        int
+	playWorkers    int
+	playTimeout    time.Duration
+	playPick       bool
+	playDebug      bool
+	playRefresh    bool
+	posterModeFlag string
 )
 
 var rootCmd = &cobra.Command{
@@ -57,6 +58,7 @@ var runTitle = selectQuery
 
 // Route help and known commands before treating a bare argument as a title.
 func execute(args []string) error {
+	resetPosterNotices()
 	if len(args) == 0 {
 		printWelcome()
 		return nil
@@ -94,6 +96,7 @@ func execute(args []string) error {
 		fs.BoolVar(&playPick, "pick", playPick, "")
 		fs.BoolVar(&playDebug, "debug", playDebug, "")
 		fs.BoolVar(&playRefresh, "refresh", playRefresh, "")
+		fs.StringVar(&posterModeFlag, "poster-mode", posterModeFlag, "")
 		if err := fs.Parse(flags); err != nil {
 			return err
 		}
@@ -218,4 +221,5 @@ func init() {
 	rootCmd.Flags().BoolVar(&playPick, "pick", false, "show a list and ask which one to play")
 	rootCmd.Flags().BoolVar(&playDebug, "debug", false, "show what each site did")
 	rootCmd.Flags().BoolVar(&playRefresh, "refresh", false, "ignore cached search and probe results")
+	rootCmd.PersistentFlags().StringVar(&posterModeFlag, "poster-mode", "", "poster render mode (auto, blocks, sixel, kitty, iterm, none)")
 }

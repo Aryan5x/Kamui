@@ -236,6 +236,7 @@ install playback tools when you need movie, anime, or music playback.
 | `--workers N` | `play`, `search`, `probe`, `anime`, `manga`, `book` | Parallel workers |
 | `--timeout 5s` | `play`, `search`, `probe`, `anime`, `manga`, `book` | Per-site timeout |
 | `--pick` | `play` | Show a list and choose a result |
+| `--poster-mode <mode>` | `kamui <title>`, `play`, `library play` | Poster mode (`auto`, `blocks`, `sixel`, `kitty`, `iterm`, `none`) |
 | `--subtitle PATH` | `play`, `library play`, `stream` | Load a local subtitle file in `mpv` |
 | `--section <text>` | `search`, `sources`, `probe` | Filter by catalogue section |
 | `--starred` | `sources` | Show hand-picked sources only |
@@ -261,6 +262,23 @@ kamui play --subtitle "Dune.srt" "Dune"
 
 Pass `--subtitle PATH` to load a local `.srt`, `.vtt`, `.ass`, or other
 subtitle file in `mpv`.
+
+#### Posters
+
+Movie posters are rendered to `stderr` so `stdout` stays clean for piping and
+browser links. Choose the renderer with `--poster-mode` (or `KAMUI_POSTER_MODE`
+/ `GOIMG_PROTOCOL`):
+
+- `auto` (default): picks the terminal graphics protocol on interactive
+  terminals (using half-blocks in Windows Terminal unless another native hint
+  is set) and skips rendering with a note when `stderr` is not a terminal.
+- `blocks` (alias `halfblock`): compact Unicode half-block rendering.
+- `sixel`, `kitty`, `iterm` (alias `iterm2`): force that terminal image
+  protocol.
+- `none`: skip poster output completely (also skipped when `NO_COLOR` is set).
+
+Precedence is `--poster-mode` > `KAMUI_POSTER_MODE` > `GOIMG_PROTOCOL` > `auto`.
+Unknown values print a warning on `stderr` and fall back to `auto`.
 
 ### Anime
 
@@ -561,9 +579,10 @@ A truecolor terminal gives the best result.
 
 Windows Terminal uses the half-block renderer because it does not display sixel
 by default. For readable `--terminal` manga pages, use a native graphics
-terminal such as WezTerm, Kitty, Ghostty, or iTerm2. If your terminal supports a
-native image protocol, set `GOIMG_PROTOCOL` to `sixel`, `kitty`, `iterm2`, or
-`halfblock` to override the choice. `NO_COLOR=1` disables the poster.
+terminal such as WezTerm, Kitty, Ghostty, or iTerm2. You can override the mode
+with `--poster-mode`, `KAMUI_POSTER_MODE`, or `GOIMG_PROTOCOL` (`auto`,
+`blocks`/`halfblock`, `sixel`, `kitty`, `iterm`/`iterm2`, `none`), and
+`NO_COLOR=1` disables posters.
 
 **The first run is slow**
 
