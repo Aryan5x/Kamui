@@ -189,7 +189,10 @@ func resolvePosterMode(flagMode, envMode, goimgProtocol string, isTTY bool) post
 }
 
 func posterConfigFor(decision posterDecision, envGoimg string) goimg.Config {
-	proto := resolveAutoProtocol(decision.Protocol, envGoimg)
+	return posterConfigForProtocol(resolveAutoProtocol(decision.Protocol, envGoimg))
+}
+
+func posterConfigForProtocol(proto goimg.Protocol) goimg.Config {
 	cfg := goimg.Config{
 		Output:   os.Stderr,
 		Protocol: proto,
@@ -219,19 +222,32 @@ func resolveAutoProtocol(proto goimg.Protocol, envGoimg string) goimg.Protocol {
 	return goimg.ProtocolAuto
 }
 
+// posterConfig returns the shared goimg configuration for non-movie callers
+// (such as music cover art), preserving GOIMG_PROTOCOL and WT_SESSION behavior.
 func posterConfig() goimg.Config {
-	envGoimg := os.Getenv("GOIMG_PROTOCOL")
-	decision := resolvePosterMode(posterModeFlag, os.Getenv("KAMUI_POSTER_MODE"), envGoimg, true)
-	return posterConfigFor(decision, envGoimg)
+	return posterConfigForProtocol(posterProtocol())
 }
 
+// posterProtocol resolves the terminal graphics protocol for non-movie callers
+// (such as manga --terminal and music cover art), ignoring movie-card poster
+// mode overrides (--poster-mode and KAMUI_POSTER_MODE).
+//
+// goimg treats WT_SESSION as a sixel hint, but Windows Terminal does not draw
+// sixel by default, which leaves raw escape sequences on screen. Use the
+// portable half-block renderer in that case unless the environment clearly
+// belongs to a terminal with its own graphics protocol. GOIMG_PROTOCOL
+// (sixel, kitty, iterm2, halfblock) always wins when set.
 func posterProtocol() goimg.Protocol {
-	envGoimg := os.Getenv("GOIMG_PROTOCOL")
-	decision := resolvePosterMode(posterModeFlag, os.Getenv("KAMUI_POSTER_MODE"), envGoimg, true)
-	if !decision.Render {
-		return goimg.ProtocolAuto
+	if forced := goimg.Protocol(strings.ToLower(strings.TrimSpace(os.Getenv("GOIMG_PROTOCOL")))); forced != "" {
+		switch forced {
+		case goimg.ProtocolSixel, goimg.ProtocolKitty, goimg.ProtocolITerm2, goimg.ProtocolHalfblock:
+			return forced
+		}
 	}
-	return resolveAutoProtocol(decision.Protocol, envGoimg)
+	if _, hasHint := detectedGraphicsProtocol(); os.Getenv("WT_SESSION") != "" && !hasHint {
+		return goimg.ProtocolHalfblock
+	}
+	return goimg.ProtocolAuto
 }
 
 // detectedGraphicsProtocol checks terminal hints for native graphics support.

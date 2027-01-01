@@ -266,8 +266,13 @@ func TestPosterAutoOverrideIgnoresGoimgEnv(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
 	posterModeFlag = "auto"
 
-	if got := posterProtocol(); got != goimg.ProtocolHalfblock {
-		t.Errorf("protocol = %q, want halfblock when --poster-mode auto overrides GOIMG_PROTOCOL", got)
+	envGoimg := os.Getenv("GOIMG_PROTOCOL")
+	decision := resolvePosterMode(posterModeFlag, os.Getenv("KAMUI_POSTER_MODE"), envGoimg, true)
+	if got := posterConfigFor(decision, envGoimg).Protocol; got != goimg.ProtocolHalfblock {
+		t.Errorf("movie card protocol = %q, want halfblock when --poster-mode auto overrides GOIMG_PROTOCOL", got)
+	}
+	if got := posterProtocol(); got != goimg.ProtocolKitty {
+		t.Errorf("posterProtocol() = %q, want kitty so shared callers stay unaffected", got)
 	}
 }
 
@@ -415,4 +420,91 @@ func TestPrintPosterModesAndStreams(t *testing.T) {
 			t.Errorf("expected 1 poster fetch, got %d", posterHits.Load())
 		}
 	})
+}
+
+func TestPosterModeDoesNotAffectMangaOrMusicCoverConfig(t *testing.T) {
+	cases := []struct {
+		name          string
+		env           map[string]string
+		flagMode      string
+		wantProto     goimg.Protocol
+		wantMangaW    int
+		wantMangaH    int
+		wantCoverMaxW int
+		wantCoverMaxH int
+	}{
+		{
+			name: "GOIMG_PROTOCOL halfblock ignores none mode",
+			env: map[string]string{
+				"GOIMG_PROTOCOL":    "halfblock",
+				"KAMUI_POSTER_MODE": "none",
+			},
+			flagMode:      "none",
+			wantProto:     goimg.ProtocolHalfblock,
+			wantMangaW:    98,
+			wantMangaH:    50,
+			wantCoverMaxW: 32,
+			wantCoverMaxH: 72,
+		},
+		{
+			name: "GOIMG_PROTOCOL kitty ignores blocks mode",
+			env: map[string]string{
+				"GOIMG_PROTOCOL":    "kitty",
+				"KAMUI_POSTER_MODE": "blocks",
+			},
+			flagMode:      "blocks",
+			wantProto:     goimg.ProtocolKitty,
+			wantMangaW:    980,
+			wantMangaH:    500,
+			wantCoverMaxW: 0,
+			wantCoverMaxH: 0,
+		},
+		{
+			name: "WT_SESSION halfblock fallback ignores KAMUI_POSTER_MODE and flag",
+			env: map[string]string{
+				"WT_SESSION":        "session-id",
+				"TERM":              "xterm-256color",
+				"KAMUI_POSTER_MODE": "none",
+			},
+			flagMode:      "kitty",
+			wantProto:     goimg.ProtocolHalfblock,
+			wantMangaW:    98,
+			wantMangaH:    50,
+			wantCoverMaxW: 32,
+			wantCoverMaxH: 72,
+		},
+		{
+			name: "unforced terminal stays auto despite KAMUI_POSTER_MODE and flag",
+			env: map[string]string{
+				"TERM":              "xterm-256color",
+				"KAMUI_POSTER_MODE": "blocks",
+			},
+			flagMode:      "none",
+			wantProto:     goimg.ProtocolAuto,
+			wantMangaW:    980,
+			wantMangaH:    500,
+			wantCoverMaxW: 0,
+			wantCoverMaxH: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearTerminalEnv(t)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			posterModeFlag = tc.flagMode
+
+			mangaCfg := mangaImageConfig(100, 30, os.Stdout)
+			if mangaCfg.Protocol != tc.wantProto || mangaCfg.MaxWidth != tc.wantMangaW || mangaCfg.MaxHeight != tc.wantMangaH || mangaCfg.Output != os.Stdout {
+				t.Errorf("mangaImageConfig = %+v, want Protocol=%q %dx%d Output=stdout", mangaCfg, tc.wantProto, tc.wantMangaW, tc.wantMangaH)
+			}
+
+			coverCfg := posterConfig()
+			if coverCfg.Protocol != tc.wantProto || coverCfg.MaxWidth != tc.wantCoverMaxW || coverCfg.MaxHeight != tc.wantCoverMaxH || coverCfg.Output != os.Stderr {
+				t.Errorf("posterConfig (music cover) = %+v, want Protocol=%q %dx%d Output=stderr", coverCfg, tc.wantProto, tc.wantCoverMaxW, tc.wantCoverMaxH)
+			}
+		})
+	}
 }
