@@ -1,6 +1,7 @@
 package fmhy
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -27,6 +28,9 @@ const userAgent = "kamui/0.1 (+https://github.com/sakshamcozykun/kamui)"
 type Client struct {
 	HTTP *http.Client
 	Dir  string // directory holding cached pages, e.g. ~/.cache/kamui
+	// OnRefresh, if non-nil, is called when a newly downloaded catalogue page
+	// replaces or updates the cached copy on disk.
+	OnRefresh func(doc string)
 }
 
 // NewClient returns a Client that caches into dir. An empty dir disables
@@ -83,7 +87,14 @@ func (c *Client) Fetch(ctx context.Context, doc string) ([]byte, error) {
 		return nil, fmt.Errorf("read %s: %w", doc, err)
 	}
 
+	newETag := strings.TrimSpace(resp.Header.Get("ETag"))
+	oldETag := strings.TrimSpace(string(etag))
+	refreshed := cachedErr != nil || !bytes.Equal(cached, body) || (newETag != "" && newETag != oldETag)
+
 	c.store(bodyPath, etagPath, body, resp.Header.Get("ETag"))
+	if refreshed && c.OnRefresh != nil {
+		c.OnRefresh(doc)
+	}
 
 	return body, nil
 }

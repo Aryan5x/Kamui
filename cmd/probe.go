@@ -93,6 +93,7 @@ func probeSources(sources []fmhy.Source, refresh bool, workers int, timeout time
 	if err := probe.Save(path, results); err != nil {
 		fmt.Fprintf(os.Stderr, "kamui: could not cache probe results: %v\n", err)
 	}
+	_ = newSearchCache().Invalidate()
 	return results, false, nil
 }
 

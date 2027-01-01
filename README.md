@@ -239,7 +239,7 @@ install playback tools when you need movie, anime, or music playback.
 | `--subtitle PATH` | `play`, `library play`, `stream` | Load a local subtitle file in `mpv` |
 | `--section <text>` | `search`, `sources`, `probe` | Filter by catalogue section |
 | `--starred` | `sources` | Show hand-picked sources only |
-| `--refresh` | `search`, `probe`, `anime`, `manga`, `book` | Re-probe sites or ignore cached results |
+| `--refresh` | `play`, `search`, `probe`, `anime`, `manga`, `book` | Re-probe sites or ignore cached results |
 | `--limit N` | `search`, `anime`, `manga`, `book` | Maximum results to show |
 | `--json` | `search`, `probe`, `anime`, `manga`, `book` | Print raw JSON instead of a table |
 | `--lang`, `--quality` | `select` | Filter sources by language or quality |
@@ -463,6 +463,7 @@ per-user config file with owner-only permissions.
 | Wiki and probe cache | User cache directory: `%LOCALAPPDATA%\kamui` (Windows), `~/.cache/kamui` (Linux), `~/Library/Caches/kamui` (macOS) |
 | Manga page cache | `manga/` inside the user cache directory |
 | Probe cache lifetime | 12 hours, or until you pass `--refresh` |
+| Search cache lifetime | 10 minutes per normalized query, or until `--refresh` or catalogue refresh |
 
 `kamui config` prints the exact config path on your machine.
 

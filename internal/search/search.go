@@ -811,6 +811,15 @@ func NormalizeTitle(s string) string {
 	return strings.Join(out, " ")
 }
 
+// NormalizeQuery returns the canonical cache key for a search query so
+// punctuation, casing, diacritic, and sequel-numeral variants share an entry.
+func NormalizeQuery(query string) string {
+	if norm := NormalizeTitle(query); norm != "" {
+		return norm
+	}
+	return strings.TrimSpace(strings.ToLower(query))
+}
+
 // stripRatings removes rating values that sit next to other title text. A
 // rating-shaped value that is the whole title ("2.0", "4/5") or the leading
 // part of a number-only title ("2.0 (2018)") is title text, not metadata, so

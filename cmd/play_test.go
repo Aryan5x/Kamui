@@ -2,8 +2,14 @@ package cmd
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sakshamcozykun/kamui/internal/fmhy"
 	"github.com/sakshamcozykun/kamui/internal/imdb"
 	"github.com/sakshamcozykun/kamui/internal/search"
 )
@@ -199,5 +205,152 @@ func TestFilterByMovieSkipsNonMediaHosts(t *testing.T) {
 	}
 	if tolerant {
 		t.Fatal("tolerant = true, want false")
+	}
+}
+
+func setupPlayCacheTest(t *testing.T, handler http.HandlerFunc) *time.Time {
+	t.Helper()
+	_, _ = setConfigTestDirs(t)
+
+	current := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	now := &current
+
+	oldNow := searchNow
+	oldLoader := loadVideoSources
+	oldMax, oldRefresh := playMax, playRefresh
+	t.Cleanup(func() {
+		searchNow = oldNow
+		loadVideoSources = oldLoader
+		playMax, playRefresh = oldMax, oldRefresh
+	})
+
+	searchNow = func() time.Time { return *now }
+	playMax, playRefresh = 0, false
+
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	loadVideoSources = func() ([]fmhy.Source, error) {
+		return []fmhy.Source{{Name: "FakeSite", URL: server.URL + "/", Starred: true}}, nil
+	}
+	return now
+}
+
+func TestSelectBrowserLinksCachesNormalizedTitleAndRespectsRefresh(t *testing.T) {
+	var searchHits atomic.Int32
+	now := setupPlayCacheTest(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/search" {
+			searchHits.Add(1)
+			fmt.Fprint(w, `<html><body><a href="/movie/toy-story-4">Toy Story 4 (2019)</a></body></html>`)
+			return
+		}
+		fmt.Fprint(w, `<html><body>ok</body></html>`)
+	})
+
+	movie := &imdb.Movie{Title: "Toy Story 4", Year: 2019}
+	stdout1, _, err := captureOutput(t, func() error {
+		return selectBrowserLinks("Toy Story 4", movie)
+	})
+	if err != nil {
+		t.Fatalf("initial selectBrowserLinks: %v", err)
+	}
+	if !strings.Contains(stdout1, "Toy Story 4 (2019)") {
+		t.Fatalf("unexpected stdout: %q", stdout1)
+	}
+
+	*now = now.Add(3 * time.Minute)
+	start := time.Now()
+	stdout2, stderr2, err := captureOutput(t, func() error {
+		return selectBrowserLinks("toy-story 4!", movie)
+	})
+	if err != nil {
+		t.Fatalf("cached selectBrowserLinks: %v", err)
+	}
+	if time.Since(start) >= time.Second {
+		t.Fatal("cached selectBrowserLinks took >= 1s")
+	}
+	if got := searchHits.Load(); got != 1 {
+		t.Fatalf("cached selectBrowserLinks hit network (%d hits, want 1)", got)
+	}
+	if stdout2 != stdout1 {
+		t.Fatalf("stdout mismatch:\ngot:  %q\nwant: %q", stdout2, stdout1)
+	}
+	if !strings.Contains(stderr2, "using cached results from 3 minutes ago") {
+		t.Fatalf("stderr = %q, want cache age notice", stderr2)
+	}
+
+	// --refresh forces a new search even within TTL.
+	playRefresh = true
+	_, _, err = captureOutput(t, func() error {
+		return selectBrowserLinks("Toy Story 4", movie)
+	})
+	if err != nil {
+		t.Fatalf("refresh selectBrowserLinks: %v", err)
+	}
+	if got := searchHits.Load(); got != 2 {
+		t.Fatalf("searchHits after --refresh = %d, want 2", got)
+	}
+
+	// Entry expires after TTL (10 minutes).
+	playRefresh = false
+	*now = now.Add(10 * time.Minute)
+	_, _, err = captureOutput(t, func() error {
+		return selectBrowserLinks("Toy Story 4", movie)
+	})
+	if err != nil {
+		t.Fatalf("expired selectBrowserLinks: %v", err)
+	}
+	if got := searchHits.Load(); got != 3 {
+		t.Fatalf("searchHits after TTL = %d, want 3", got)
+	}
+}
+
+func TestFallbackPlaySearchCachesAndRefreshes(t *testing.T) {
+	var searchHits atomic.Int32
+	now := setupPlayCacheTest(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/search" {
+			searchHits.Add(1)
+			fmt.Fprint(w, `<html><body><a href="/movie/dune">Dune (2021)</a></body></html>`)
+			return
+		}
+		fmt.Fprint(w, `<html><body>ok</body></html>`)
+	})
+
+	var res1 []search.Result
+	_, _, err := captureOutput(t, func() error {
+		var e error
+		res1, e = fallbackPlaySearch("Dune")
+		return e
+	})
+	if err != nil || len(res1) != 1 {
+		t.Fatalf("initial fallbackPlaySearch: err=%v res=%+v", err, res1)
+	}
+
+	*now = now.Add(3 * time.Minute)
+	var res2 []search.Result
+	_, stderr2, err := captureOutput(t, func() error {
+		var e error
+		res2, e = fallbackPlaySearch("dune!")
+		return e
+	})
+	if err != nil || len(res2) != 1 || res2[0].URL != res1[0].URL {
+		t.Fatalf("cached fallbackPlaySearch: err=%v res=%+v", err, res2)
+	}
+	if got := searchHits.Load(); got != 1 {
+		t.Fatalf("cached fallbackPlaySearch hit network (%d hits, want 1)", got)
+	}
+	if !strings.Contains(stderr2, "using cached results from 3 minutes ago") {
+		t.Fatalf("stderr = %q, want cache age notice", stderr2)
+	}
+
+	playRefresh = true
+	_, _, err = captureOutput(t, func() error {
+		_, e := fallbackPlaySearch("Dune")
+		return e
+	})
+	if err != nil {
+		t.Fatalf("refresh fallbackPlaySearch: %v", err)
+	}
+	if got := searchHits.Load(); got != 2 {
+		t.Fatalf("searchHits after --refresh = %d, want 2", got)
 	}
 }

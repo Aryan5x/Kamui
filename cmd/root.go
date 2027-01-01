@@ -16,6 +16,7 @@ var (
 	playTimeout time.Duration
 	playPick    bool
 	playDebug   bool
+	playRefresh bool
 )
 
 var rootCmd = &cobra.Command{
@@ -92,6 +93,7 @@ func execute(args []string) error {
 		fs.DurationVar(&playTimeout, "timeout", playTimeout, "")
 		fs.BoolVar(&playPick, "pick", playPick, "")
 		fs.BoolVar(&playDebug, "debug", playDebug, "")
+		fs.BoolVar(&playRefresh, "refresh", playRefresh, "")
 		if err := fs.Parse(flags); err != nil {
 			return err
 		}
@@ -215,4 +217,5 @@ func init() {
 	rootCmd.Flags().DurationVar(&playTimeout, "timeout", 8*time.Second, "per-site timeout")
 	rootCmd.Flags().BoolVar(&playPick, "pick", false, "show a list and ask which one to play")
 	rootCmd.Flags().BoolVar(&playDebug, "debug", false, "show what each site did")
+	rootCmd.Flags().BoolVar(&playRefresh, "refresh", false, "ignore cached search and probe results")
 }
