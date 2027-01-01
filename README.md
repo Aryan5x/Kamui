@@ -468,6 +468,8 @@ per-user config file with owner-only permissions.
 
 ## How it works
 
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the pipelines, package map, data locations and testing strategy.
+
 ```
 title
   │
@@ -481,8 +483,8 @@ title
   ├─ manga providers (MangaDex API, MangaPill, MangaKatana)
   │        └─ cached page images ──► local browser reader (or --terminal goimg)
   │
-  └─ embed providers (VidSrc, 2Embed, VidLink)
-           └─ yt-dlp resolution ──► mpv
+  └─ movie resolver (vidsrc.sh + local HLS proxy) & stream resolvers
+           └─ mpv (falling back to yt-dlp and browser links)
 ```
 
 Kamui first tries the common generic search URLs, then reads the site's own
